@@ -80,6 +80,7 @@ struct StreamSession {
     // on its event loop); we move it into the session at that point.
     drogon::ResponseStreamPtr stream;
     trantor::EventLoop       *loop = nullptr;
+    std::atomic<bool> ready{false};
 
     // Set when the session has begun teardown. Pumps observe this
     // and bail out without touching anything.
@@ -160,13 +161,14 @@ void sendChunkInLoop(std::shared_ptr<StreamSession> sess, std::string data) {
 // release SEXPs back on the main R thread.
 void closeStreamFromMain(std::shared_ptr<StreamSession> sess) {
     sess->closing.store(true);
-    auto *raw = sess.get();
-    raw->loop->queueInLoop([sess]() {
-        if (sess->stream) {
-            sess->stream->close();
-            sess->stream.reset();
-        }
-    });
+    if (sess->ready.load()) {
+        sess->loop->queueInLoop([sess]() {
+            if (sess->stream) {
+                sess->stream->close();
+                sess->stream.reset();
+            }
+        });
+    }
     // SEXPs released here on main thread; Drogon-side resources
     // will be freed on the next loop tick.
     releaseSEXPs(*sess);
@@ -198,13 +200,15 @@ void pumpStreamMain(void *data) {
     // The async-stream callback may not have run yet (Drogon delivers
     // the stream pointer asynchronously). If the stream isn't ready,
     // re-arm and try again on the next tick. Cheap: zero-delay later.
-    if (!sess->stream) {
+    // A peer that left during synchronous request preparation may never
+    // receive a response stream. Still notify R so its FIFO ticket is freed.
+    bool was_cancelled = sess->cancelled.load(std::memory_order_acquire);
+    if (!sess->ready.load() && !was_cancelled) {
         scheduleNextPump(id);
         return;
     }
 
     // Build call: next_chunk(state, cancelled)
-    bool was_cancelled = sess->cancelled.load(std::memory_order_acquire);
     int err = 0;
     SEXP cancelled = PROTECT(Rf_ScalarLogical(was_cancelled ? 1 : 0));
     SEXP call = PROTECT(Rf_lang3(sess->next_chunk, sess->state, cancelled));
@@ -318,12 +322,15 @@ void startStreamSession(
     // pumps because the kernel TCP buffer absorbs the writes silently.
     if (auto conn = connection.lock()) {
         std::weak_ptr<StreamSession> weakSess = sess;
-        conn->setUserCloseCallback(
-            [weakSess](const trantor::TcpConnectionPtr &) {
+        conn->getLoop()->runInLoop([conn, weakSess]() {
+            auto notify = [weakSess](const trantor::TcpConnectionPtr &) {
                 if (auto s = weakSess.lock()) {
                     s->cancelled.store(true, std::memory_order_release);
                 }
-            });
+            };
+            if (conn->connected()) conn->setUserCloseCallback(notify);
+            else notify(conn);
+        });
     } else {
         // Connection already gone before the session even started.
         // Mark cancelled now; the first pump will deliver one final
@@ -339,6 +346,15 @@ void startStreamSession(
             // main R thread can safely queueInLoop sends/closes.
             sess->loop   = trantor::EventLoop::getEventLoopOfCurrentThread();
             sess->stream = std::move(s);
+            if (!sess->stream) {
+                sess->cancelled.store(true, std::memory_order_release);
+                return;
+            }
+            sess->ready.store(true);
+            if (sess->closing.load() && sess->stream) {
+                sess->stream->close();
+                sess->stream.reset();
+            }
         },
         /*disableKickoffTimeout*/ true);
 

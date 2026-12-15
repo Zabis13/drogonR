@@ -224,6 +224,16 @@ SEXP buildRequestList(const PendingRequest &pr) {
     Rf_setAttrib(out, R_NamesSymbol, names);
     SEXP cls = PROTECT(Rf_mkString("drogon_request"));
     Rf_setAttrib(out, R_ClassSymbol, cls);
+    // Metadata is separate from headers, which are controlled by the client.
+    auto stamp = [out](const char *name, double value) {
+        if (value <= 0) return;
+        SEXP seconds = PROTECT(Rf_ScalarReal(value));
+        Rf_setAttrib(out, Rf_install(name), seconds);
+        UNPROTECT(1);
+    };
+    stamp("accepted_at", pr.accepted_at);
+    stamp("request_start", pr.request_start);
+    stamp("enqueued_at", pr.enqueued_at);
     UNPROTECT(9);
     return out;
 }

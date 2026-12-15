@@ -15,6 +15,7 @@
 #pragma once
 
 #include <trantor/net/EventLoop.h>
+#include <trantor/utils/Date.h>
 #include <trantor/utils/NonCopyable.h>
 #include "Socket.h"
 #include <trantor/net/InetAddress.h>
@@ -33,6 +34,8 @@ class Acceptor : NonCopyable
              bool reUseAddr = true,
              bool reUsePort = true);
     ~Acceptor();
+    // drogonR: read synchronously from the new-connection callback.
+    Date lastAccept() const { return lastAccept_; }
     const InetAddress &addr() const
     {
         return addr_;
@@ -61,6 +64,7 @@ class Acceptor : NonCopyable
     InetAddress addr_;
     EventLoop *loop_;
     NewConnectionCallback newConnectionCallback_;
+    Date lastAccept_;
     Channel acceptChannel_;
     void readCallback();
     AcceptorSockOptCallback beforeListenSetSockOptCallback_;

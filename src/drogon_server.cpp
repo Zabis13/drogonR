@@ -752,6 +752,10 @@ static void installDrogonHandler(const Route &r, int route_id) {
             // drogonR patch: keep a weak-ref to the connection so a
             // streaming handler can hook its close event.
             pr.connection = req->getConnectionPtr();
+            if (auto conn = pr.connection.lock())
+                pr.accepted_at = conn->acceptedAt().microSecondsSinceEpoch() / 1e6;
+            pr.request_start = req->attributes()->get<double>("drogonR.request_start");
+            pr.enqueued_at = trantor::Date::now().microSecondsSinceEpoch() / 1e6;
             pr.route_id = route_id;
             if (!enqueueRequest(std::move(pr))) {
                 // Queue full — shed load with 503 directly from the

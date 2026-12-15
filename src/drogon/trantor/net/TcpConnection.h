@@ -15,6 +15,7 @@
 #pragma once
 #include <trantor/exports.h>
 #include <trantor/net/EventLoop.h>
+#include <trantor/utils/Date.h>
 #include <trantor/net/InetAddress.h>
 #include <trantor/utils/NonCopyable.h>
 #include <trantor/utils/MsgBuffer.h>
@@ -364,6 +365,10 @@ class TRANTOR_EXPORT TcpConnection
     {
         closeCallback_ = std::move(cb);
     }
+    // drogonR: set before publishing the connection to its I/O loop.
+    void setAcceptedAt(Date when) { acceptedAt_ = when; }
+    Date acceptedAt() const { return acceptedAt_; }
+
     // drogonR patch: a second close-callback slot, owned by the
     // application layer (HttpRequest consumers). The original
     // closeCallback_ is reserved by TcpServer for its internal teardown
@@ -406,6 +411,7 @@ class TRANTOR_EXPORT TcpConnection
     TLSPolicy tlsPolicy_;
 
   private:
+    Date acceptedAt_;
     std::shared_ptr<void> contextPtr_;
 };
 TRANTOR_EXPORT SSLContextPtr newSSLContext(const TLSPolicy &policy,

@@ -141,6 +141,9 @@ std::size_t wsClientCount();
 // of all string buffers, so it has no dependency on the lifetime of
 // any Drogon object.
 struct PendingRequest {
+    double accepted_at = 0;
+    double request_start = 0;
+    double enqueued_at = 0;
     std::string method;
     std::string path;
     std::string body;

@@ -85,6 +85,7 @@ void TcpServer::newConnection(int sockfd, const InetAddress &peer)
             ioLoop, sockfd, InetAddress(Socket::getLocalAddr(sockfd)), peer);
     }
 
+    newPtr->setAcceptedAt(acceptorPtr_->lastAccept());
     if (idleTimeout_ > 0)
     {
         assert(timingWheelMap_[ioLoop]);

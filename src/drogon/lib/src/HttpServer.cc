@@ -188,6 +188,15 @@ void HttpServer::onMessage(const TcpConnectionPtr &conn, MsgBuffer *buf)
         }
 
         auto &req = requestParser->requestImpl();
+        // drogonR: count connection setup only on the first request. Later
+        // requests start at their first readable bytes, not the previous reply.
+        if (!req->attributes()->find("drogonR.request_start"))
+        {
+            const auto start = requestParser->numberOfRequestsParsed() == 0
+                ? conn->acceptedAt() : trantor::Date::now();
+            req->attributes()->insert("drogonR.request_start",
+                                      start.microSecondsSinceEpoch() / 1e6);
+        }
         // if stream mode enabled, parseRequest() may return >0 multiple times
         // for the same request
         int parseRes = requestParser->parseRequest(buf);

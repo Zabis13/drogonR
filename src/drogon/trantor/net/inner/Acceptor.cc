@@ -66,6 +66,7 @@ void Acceptor::readCallback()
     int newsock = sock_.accept(&peer);
     if (newsock >= 0)
     {
+        lastAccept_ = Date::now();
         if (afterAcceptSetSockOptCallback_)
             afterAcceptSetSockOptCallback_(newsock);
         if (newConnectionCallback_)

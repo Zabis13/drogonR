@@ -14,6 +14,7 @@
 
 #include <trantor/utils/Logger.h>
 #include "Socket.h"
+#include "WsCloseTrace.h"
 // drogonR: throw instead of exit() on bind/listen failure (CRAN forbids
 // exit in package .so).
 #include <stdexcept>
@@ -112,8 +113,11 @@ void Socket::closeWrite()
     if (::shutdown(sockFd_, SD_SEND) < 0)
 #endif
     {
+        traceWsClose("SHUT_WR failed", sockFd_, errno);
         LOG_SYSERR << "sockets::shutdownWrite";
     }
+    else
+        traceWsClose("SHUT_WR ok", sockFd_);
 }
 int Socket::read(char *buffer, uint64_t len)
 {

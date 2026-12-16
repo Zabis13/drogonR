@@ -14,6 +14,7 @@
 
 #include "WebSocketConnectionImpl.h"
 #include "HttpAppFrameworkImpl.h"
+#include <trantor/net/inner/WsCloseTrace.h>
 #include <json/value.h>
 #include <json/writer.h>
 #include <thread>
@@ -324,6 +325,7 @@ void WebSocketConnectionImpl::closeInLoop(std::string payload,
                     self->closeTimer_ = trantor::InvalidTimerId;
                     if (self->closeState_ != CloseState::Closed)
                     {
+                        trantor::traceWsClose("WS close timer fired");
                         self->failed_ = true;
                         self->forceClose();
                     }
@@ -332,7 +334,11 @@ void WebSocketConnectionImpl::closeInLoop(std::string payload,
     }
     // A local initiator waits for the peer's Close. Trantor flushes pending
     // writes before SHUT_WR and keeps reading until EOF or the timer fires.
-    if (received || failed_) tcpConnectionPtr_->shutdown();
+    if (received || failed_)
+    {
+        trantor::traceWsClose("WS requesting TCP shutdown");
+        tcpConnectionPtr_->shutdown();
+    }
 }
 
 void WebSocketConnectionImpl::onClose()

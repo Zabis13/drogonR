@@ -209,10 +209,12 @@ test_that("client-initiated disconnect fires on_close server-side", {
   ws_reqs()
 
   close_marker <- tempfile("ws-close-")
-  on.exit(unlink(c(close_marker, paste0(close_marker, ".tmp"))), add = TRUE)
+  trace_path <- paste0(close_marker, ".trace")
+  on.exit(unlink(c(close_marker, paste0(close_marker, ".tmp"), trace_path)), add = TRUE)
   setup <- local({
     marker <- close_marker
     function(app) {
+      Sys.setenv(DROGONR_TEST_WS_CLOSE_TRACE = paste0(marker, ".trace"))
       app |>
         dr_get("/__ping__", function(req) "pong") |>
         dr_ws("/ws",
@@ -248,6 +250,12 @@ test_that("client-initiated disconnect fires on_close server-side", {
       }
       detail <- sprintf("%s; client closed=%s, code=%s",
                         detail, h$closed, h$close_code)
+      trace <- "No TCP trace recorded"
+      if (file.exists(trace_path)) {
+        events <- readLines(trace_path, warn = FALSE)
+        trace <- paste(utils::tail(events, 12L), collapse = " | ")
+      }
+      detail <- paste(detail, trace, sep = "\n")
     }
     expect_true(ok, info = detail)
     expect_true(ws_pump_until(function() h$closed))

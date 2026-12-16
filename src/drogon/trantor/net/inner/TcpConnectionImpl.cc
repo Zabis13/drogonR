@@ -14,6 +14,7 @@
 
 #include "TcpConnectionImpl.h"
 #include "Socket.h"
+#include "WsCloseTrace.h"
 #include "Channel.h"
 #include <trantor/utils/Utilities.h>
 #ifdef __linux__
@@ -132,6 +133,16 @@ void TcpConnectionImpl::readCallback()
     int ret = 0;
 
     ssize_t n = readBuffer_.readFd(socketPtr_->fd(), &ret);
+    if (n < 0 && (ret == ECONNRESET || ret == EPIPE))
+        traceWsClose(ret == ECONNRESET ? "read ECONNRESET" : "read EPIPE",
+                     socketPtr_->fd(), ret);
+    else if (status_ == ConnStatus::Disconnecting)
+    {
+        if (n < 0)
+            traceWsClose("read error", socketPtr_->fd(), ret);
+        else
+            traceWsClose(n == 0 ? "read EOF" : "read data", socketPtr_->fd());
+    }
     // LOG_TRACE<<"read "<<n<<" bytes from socket";
     if (n == 0)
     {
@@ -273,6 +284,8 @@ void TcpConnectionImpl::connectEstablished()
 }
 void TcpConnectionImpl::handleClose()
 {
+    if (status_ == ConnStatus::Disconnecting)
+        traceWsClose("handleClose", socketPtr_->fd());
     LOG_TRACE << "connection closed, fd=" << socketPtr_->fd();
     LOG_TRACE << "write buffer size: " << writeBufferList_.size();
     if (!writeBufferList_.empty())
@@ -359,6 +372,7 @@ void TcpConnectionImpl::shutdown()
             if (thisPtr->tlsProviderPtr_ == nullptr &&
                 !thisPtr->writeBufferList_.empty())
             {
+                traceWsClose("shutdown deferred: buffered writes", thisPtr->socketPtr_->fd());
                 thisPtr->closeOnEmpty_ = true;
                 return;
             }
@@ -367,6 +381,8 @@ void TcpConnectionImpl::shutdown()
             {
                 thisPtr->socketPtr_->closeWrite();
             }
+            else
+                traceWsClose("shutdown skipped: writing", thisPtr->socketPtr_->fd());
         }
     });
 }

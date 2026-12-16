@@ -30,7 +30,8 @@ using WebSocketConnectionImplPtr = std::shared_ptr<WebSocketConnectionImpl>;
 class WebSocketMessageParser
 {
   public:
-    bool parse(trantor::MsgBuffer *buffer);
+    bool parse(trantor::MsgBuffer *buffer, bool server);
+    int errorCode() const { return errorCode_; }
 
     bool gotAll(std::string &message, WebSocketMessageType &type)
     {
@@ -44,7 +45,11 @@ class WebSocketMessageParser
 
   private:
     std::string message_;
-    WebSocketMessageType type_;
+    WebSocketMessageType type_{WebSocketMessageType::Unknown};
+    // drogonR patch: a control frame may interrupt a fragmented message.
+    WebSocketMessageType fragmentType_{WebSocketMessageType::Unknown};
+    std::string fragments_;
+    int errorCode_{1002};
     bool gotAll_{false};
 };
 
@@ -101,18 +106,23 @@ class WebSocketConnectionImpl final
     void onNewMessage(const trantor::TcpConnectionPtr &connPtr,
                       trantor::MsgBuffer *buffer);
 
-    void onClose()
-    {
-        if (pingTimerId_ != trantor::InvalidTimerId)
-            tcpConnectionPtr_->getLoop()->invalidateTimer(pingTimerId_);
-        closeCallback_(shared_from_this());
-    }
+    void onClose();
+    int closeCode() const { return closeCode_; }
+    bool cleanClose() const { return cleanClose_; }
 
   private:
     trantor::TcpConnectionPtr tcpConnectionPtr_;
     trantor::InetAddress localAddr_;
     trantor::InetAddress peerAddr_;
     bool isServer_{true};
+    // drogonR patch: transitions and metadata belong to the connection loop.
+    enum class CloseState { Open, Sent, Received, Exchanged, Closed };
+    CloseState closeState_{CloseState::Open};
+    int closeCode_{0};
+    bool cleanClose_{false};
+    bool failed_{false};
+    trantor::TimerId closeTimer_{trantor::InvalidTimerId};
+    void closeInLoop(std::string payload, bool received, int error = 0);
     WebSocketMessageParser parser_;
     trantor::TimerId pingTimerId_{trantor::InvalidTimerId};
     std::vector<uint32_t> masks_;

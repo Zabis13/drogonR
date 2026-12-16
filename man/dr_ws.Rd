@@ -11,15 +11,18 @@ dr_ws(app, path, on_message, on_connect = NULL, on_close = NULL)
 
 \item{path}{Exact request path to serve, e.g. `"/ws/echo"`.}
 
-\item{on_message}{`function(conn, msg, binary)` called for every frame
-received from the client. `binary` is `TRUE` for binary frames.
-Required.}
+\item{on_message}{`function(conn, msg, binary)` called once per complete
+text or binary message. Control frames are handled internally.
+`binary` is `TRUE` for binary messages. Required.}
 
 \item{on_connect}{`function(conn)` called once when a client connects.
 Optional.}
 
-\item{on_close}{`function(conn)` called once when the connection
-closes (client- or server-initiated). Optional.}
+\item{on_close}{Optional `function(conn)` called once on disconnect.
+The handler may also accept named arguments `code` and `clean`.
+`code` is the peer close code, a local protocol error code, or
+`NA_integer_` if no code was available. `clean` is true when both
+peers exchanged valid Close frames without a protocol error or timeout.}
 }
 \value{
 The `app`, invisibly modified, for piping.

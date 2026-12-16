@@ -40,6 +40,7 @@
 #include <drogon/HttpAppFramework.h>
 #include <drogon/WebSocketController.h>
 #include <drogon/WebSocketConnection.h>
+#include "WebSocketConnectionImpl.h"
 #include <trantor/net/EventLoop.h>
 
 #include "r_bridge.h"
@@ -118,6 +119,8 @@ struct WsEvent {
     int           route_id = -1;
     std::string   message;   // Message events only
     bool          binary = false;
+    int           close_code = 0;
+    bool          clean = false;
 };
 
 // --- route table (built while stopped, read while running) ----------
@@ -455,6 +458,9 @@ class RWebSocketController
 
         WsEvent ev;
         ev.type     = WsEventType::Close;
+        const auto ws = std::static_pointer_cast<drogon::WebSocketConnectionImpl>(conn);
+        ev.close_code = ws->closeCode();
+        ev.clean = ws->cleanClose();
         ev.conn_id  = id;
         ev.route_id = sess->route_id;
         enqueueWsEvent(std::move(ev));
@@ -524,9 +530,11 @@ void drainWsEvents() {
             break;
         }
         case WsEventType::Close: {
-            SEXP call = PROTECT(Rf_lang2(on_close, conn));
+            SEXP code = PROTECT(Rf_ScalarInteger(ev.close_code ? ev.close_code : NA_INTEGER));
+            SEXP clean = PROTECT(Rf_ScalarLogical(ev.clean));
+            SEXP call = PROTECT(Rf_lang4(on_close, conn, code, clean));
             callHook(on_close, call);
-            UNPROTECT(1);
+            UNPROTECT(3);
             // The connection is gone; drop our owning session.
             eraseWsSession(ev.conn_id);
             break;

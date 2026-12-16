@@ -5,24 +5,47 @@
 #
 # Heavy: real Rscript server, real TCP, real HTTP round-trips.
 
-free_port_cs <- function() sample(20000:65000, 1)
+free_port_cs <- function() {
+  # Check the bind before starting Rscript. Another process can still claim
+  # the port between close() and dr_serve(), so report child errors below.
+  for (port in sample(20000:32000, 32L)) {
+    listener <- tryCatch(suppressWarnings(serverSocket(port)),
+                         error = function(e) NULL)
+    if (is.null(listener)) next
+    close(listener)
+    return(port)
+  }
+  stop("cpp-stream: could not bind any of 32 candidate ports", call. = FALSE)
+}
 
-wait_ready_cs <- function(port, timeout = 10) {
-  Sys.sleep(0.5)
+wait_ready_cs <- function(proc, port, timeout = 10) {
+  last_error <- "no connection attempted"
+  fail <- function(reason) {
+    status <- proc$get_exit_status()
+    out <- tryCatch(proc$read_output(), error = function(e) conditionMessage(e))
+    err <- tryCatch(proc$read_error(), error = function(e) conditionMessage(e))
+    stop(sprintf(paste0("cpp-stream server %s (port=%d, pid=%d, exit=%s)\n",
+                        "Last connection attempt: %s\n",
+                        "---- child stdout ----\n%s\n---- child stderr ----\n%s"),
+                 reason, port, proc$get_pid(),
+                 if (is.null(status)) "running" else as.character(status),
+                 last_error, out, err), call. = FALSE)
+  }
   deadline <- Sys.time() + timeout
   repeat {
-    ok <- tryCatch({
-      con <- socketConnection("127.0.0.1", port = port,
-                              blocking = TRUE, open = "r+", timeout = 1)
+    if (!proc$is_alive()) fail("exited before becoming ready")
+    # A refused connection is expected while the child loads its libraries.
+    con <- tryCatch(suppressWarnings(socketConnection(
+      "127.0.0.1", port = port, blocking = TRUE, open = "r+", timeout = 1)),
+      error = identity)
+    if (!inherits(con, "error")) {
       close(con)
-      TRUE
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("cpp-stream server did not open :%d within %ds",
-                   port, timeout))
+      if (!proc$is_alive()) fail("exited during the readiness check")
+      return(invisible(TRUE))
     }
-    Sys.sleep(0.1)
+    last_error <- conditionMessage(con)
+    if (Sys.time() >= deadline) fail(sprintf("did not start within %ds", timeout))
+    proc$wait(100L)
   }
 }
 
@@ -32,13 +55,14 @@ spawn_cs_server <- function(routes, port, libdir, cpp_workers = 4L) {
   saveRDS(list(port = port, routes = routes,
                cpp_workers = cpp_workers), rds)
 
-  child_libs <- paste(c(libdir, .libPaths()), collapse = .Platform$path.sep)
+  child_env <- Sys.getenv()
+  child_env["R_LIBS"] <- paste(unique(c(libdir, .libPaths())), collapse = .Platform$path.sep)
   proc <- processx::process$new(
     command = file.path(R.home("bin"), "Rscript"),
     args    = c("--no-save", "--no-restore",
                 "--no-init-file", "--no-site-file",
                 script, rds),
-    env     = c(Sys.getenv(), R_LIBS = child_libs),
+    env     = child_env,
     stdout  = "|", stderr = "|")
   attr(proc, "rds") <- rds
   proc
@@ -69,7 +93,7 @@ test_that("cpp-stream handler pushes N chunks via send()", {
     stop_cs_server(proc)
   }, add = TRUE)
 
-  wait_ready_cs(port)
+  wait_ready_cs(proc, port)
 
   resp <- tryCatch(
     httr2::request(sprintf("http://127.0.0.1:%d/tick", port)) |>
@@ -122,7 +146,7 @@ test_that("cpp-stream cancel: client disconnect frees the worker promptly", {
     stop_cs_server(proc)
   }, add = TRUE)
 
-  wait_ready_cs(port)
+  wait_ready_cs(proc, port)
 
   # Open raw socket, fire GET /tick_long, read just enough to confirm
   # the worker has picked up the task, then close abruptly.

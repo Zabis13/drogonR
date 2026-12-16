@@ -137,3 +137,44 @@ wait_ready_post <- function(port, timeout = 10) {
     Sys.sleep(0.1)
   }
 }
+
+# Wire-level tests use base sockets so that client-side validation cannot
+# normalize a reserved code, automatically answer Ping, or hide duplicate Close.
+ws_packet <- function(op, payload = raw(), fin = TRUE) {
+  if (is.character(payload)) payload <- charToRaw(payload)
+  n <- length(payload)
+  stopifnot(n <= 126L)
+  mask <- sample.int(256L, 4L, replace = TRUE) - 1L
+  size <- if (n < 126L) 128L + n else c(254L, 0L, 126L)
+  as.raw(c(op + (if (fin) 128L else 0L), size, mask,
+           bitwXor(as.integer(payload), rep_len(mask, n))))
+}
+
+ws_status_bytes <- function(code) as.raw(c(code %/% 256L, code %% 256L))
+
+ws_read_packet <- function(con, op, expected) {
+  if (is.character(expected)) expected <- charToRaw(expected)
+  header <- readBin(con, "raw", 2L)
+  expect_identical(header, as.raw(c(128L + op, length(expected))))
+  expect_identical(readBin(con, "raw", length(expected)), expected)
+}
+
+ws_wire_client <- function(port, body, path = "/ws") {
+  con <- socketConnection("127.0.0.1", port, open = "r+b", blocking = TRUE, timeout = 3)
+  on.exit(close(con))
+  key <- jsonlite::base64_enc(as.raw(sample.int(256L, 16L, replace = TRUE) - 1L))
+  request <- paste(sprintf("GET %s HTTP/1.1", path), sprintf("Host: 127.0.0.1:%d", port),
+                   "Upgrade: websocket", "Connection: Upgrade",
+                   paste("Sec-WebSocket-Key:", key), "Sec-WebSocket-Version: 13",
+                   "", "", sep = "\r\n")
+  writeBin(charToRaw(request), con)
+  header <- raw()
+  repeat {
+    next_byte <- readBin(con, "raw", 1L)
+    if (!length(next_byte) || length(header) > 16384L) stop("Incomplete upgrade")
+    header <- c(header, next_byte)
+    if (identical(utils::tail(header, 4L), charToRaw("\r\n\r\n"))) break
+  }
+  expect_match(rawToChar(header), "^HTTP/1[.]1 101 ")
+  body(con)
+}

@@ -33,6 +33,18 @@ test_that("dr_ws_cpp: C backend echoes frames and greets on connect", {
   expect_equal(h$messages[[2]], "hello-cpp")
 
   h$ws$close()
+
+  # A native handler must never see Ping/Pong as application data. Check
+  # continuation type and embedded zero bytes without going through R strings.
+  ws_wire_client(port, function(con) {
+    ws_read_packet(con, 1, "cpp-welcome")
+    writeBin(c(ws_packet(2, as.raw(c(0, 1)), FALSE), ws_packet(9, "p"),
+               ws_packet(10, "q"), ws_packet(0, as.raw(255))), con)
+    ws_read_packet(con, 10, "p")
+    ws_read_packet(con, 2, as.raw(c(0, 1, 255)))
+    writeBin(ws_packet(8, ws_status_bytes(1000L)), con)
+    ws_read_packet(con, 8, ws_status_bytes(1000L))
+  }, path = "/ws/echo")
 })
 
 test_that("dr_ws_cpp: detached backend thread streams multiple frames", {

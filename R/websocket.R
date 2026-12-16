@@ -13,13 +13,16 @@
 #'
 #' @param app A `drogon_app` (see [dr_app()]).
 #' @param path Exact request path to serve, e.g. `"/ws/echo"`.
-#' @param on_message `function(conn, msg, binary)` called for every frame
-#'   received from the client. `binary` is `TRUE` for binary frames.
-#'   Required.
+#' @param on_message `function(conn, msg, binary)` called once per complete
+#'   text or binary message. Control frames are handled internally.
+#'   `binary` is `TRUE` for binary messages. Required.
 #' @param on_connect `function(conn)` called once when a client connects.
 #'   Optional.
-#' @param on_close `function(conn)` called once when the connection
-#'   closes (client- or server-initiated). Optional.
+#' @param on_close Optional `function(conn)` called once on disconnect.
+#'   The handler may also accept named arguments `code` and `clean`.
+#'   `code` is the peer close code, a local protocol error code, or
+#'   `NA_integer_` if no code was available. `clean` is true when both
+#'   peers exchanged valid Close frames without a protocol error or timeout.
 #'
 #' @return The `app`, invisibly modified, for piping.
 #' @seealso [dr_ws_send()], [dr_ws_close()]
@@ -46,14 +49,14 @@ dr_ws <- function(app, path, on_message,
   app$ws_routes[[path]] <- list(path       = path,
                                 on_connect = on_connect,
                                 on_message = on_message,
-                                on_close   = on_close)
+                                on_close   = .dr_ws_close_hook(on_close))
   invisible(app)
 }
 
 #' Register a C++ (R-bypass) WebSocket endpoint
 #'
-#' Like [dr_ws()], but every frame is handled by a compiled C function in
-#' another R package rather than by R closures. The handler runs on
+#' A compiled C function in another R package handles complete data
+#' messages for this WebSocket route. The handler runs on
 #' Drogon's I/O thread with no round-trip through R, which is what you
 #' want when a backend owns the socket and streams data from C/C++ (e.g.
 #' an LLM emitting tokens).
@@ -246,4 +249,18 @@ dr_ws_broadcast <- function(room, msg, binary = FALSE) {
     stop("`room` must be a single non-empty string", call. = FALSE)
   }
   room
+}
+
+# Adapt once at registration. Preserve single-argument callbacks and avoid
+# filling unrelated optional arguments on existing handlers.
+.dr_ws_close_hook <- function(hook) {
+  if (is.null(hook)) return(NULL)
+  args <- names(formals(hook))
+  if ("..." %in% args || all(c("code", "clean") %in% args))
+    return(function(conn, code, clean) hook(conn, code = code, clean = clean))
+  if ("code" %in% args[-1L])
+    return(function(conn, code, clean) hook(conn, code = code))
+  if ("clean" %in% args[-1L])
+    return(function(conn, code, clean) hook(conn, clean = clean))
+  function(conn, code, clean) hook(conn)
 }

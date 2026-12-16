@@ -36,8 +36,8 @@ connection is closed; `0` (default) disables idle reaping.}
 The `app`, invisibly modified, for piping.
 }
 \description{
-Like [dr_ws()], but every frame is handled by a compiled C function in
-another R package rather than by R closures. The handler runs on
+A compiled C function in another R package handles complete data
+messages for this WebSocket route. The handler runs on
 Drogon's I/O thread with no round-trip through R, which is what you
 want when a backend owns the socket and streams data from C/C++ (e.g.
 an LLM emitting tokens).

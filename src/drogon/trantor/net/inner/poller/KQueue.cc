@@ -1,6 +1,7 @@
 #include "KQueue.h"
 #include "Channel.h"
 #ifdef USE_KQUEUE
+#include <trantor/net/inner/WsCloseTrace.h>
 #include <trantor/utils/Logger.h>
 #include <sys/types.h>
 #include <sys/event.h>
@@ -93,6 +94,8 @@ void KQueue::fillActiveChannels(int numEvents,
         int events = events_[i].filter;
         if (events == EVFILT_READ)
         {
+            if (events_[i].flags & EV_EOF)
+                traceWsClose("kqueue EVFILT_READ EV_EOF", channel->fd());
             channel->setRevents(POLLIN);
         }
         else if (events == EVFILT_WRITE)

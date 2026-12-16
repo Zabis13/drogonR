@@ -28,6 +28,7 @@ ws_open <- function(port, path, timeout = 10) {
   h$ws <- websocket::WebSocket$new(url, autoConnect = FALSE)
   h$ws$onOpen(function(event)  h$open   <- TRUE)
   h$ws$onClose(function(event) {
+    h$closed_at <- Sys.time()
     h$closed     <- TRUE
     # event$code carries the WebSocket close status (RFC6455). Captured
     # so tests can assert the reason (e.g. 1013 for an over-capacity

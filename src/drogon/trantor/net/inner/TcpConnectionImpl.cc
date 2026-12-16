@@ -24,6 +24,7 @@
 #include <sys/types.h>
 #ifndef _WIN32
 #include <unistd.h>
+#include <sys/socket.h>
 #endif
 
 using namespace trantor;
@@ -394,6 +395,28 @@ void TcpConnectionImpl::forceClose()
         if (thisPtr->status_ == ConnStatus::Connected ||
             thisPtr->status_ == ConnStatus::Disconnecting)
         {
+#if defined(MSG_PEEK) && defined(MSG_DONTWAIT) && !defined(_WIN32)
+            // drogonR patch: check for pending EOF independently of the poller.
+            const char *trace = std::getenv("DROGONR_TEST_WS_CLOSE_TRACE");
+            if (trace && *trace)
+            {
+                const int savedErrno = errno;
+                const int fd = thisPtr->socketPtr_->fd();
+                char byte;
+                const auto n = ::recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+                if (n < 0)
+                {
+                    const int error = errno;
+                    traceWsClose(error == EAGAIN || error == EWOULDBLOCK
+                                     ? "peek would block" : "peek error", fd, error);
+                }
+                else
+                    traceWsClose(n == 0 ? "peek EOF" : "peek data", fd);
+                traceWsClose(thisPtr->ioChannelPtr_->isReading()
+                                 ? "read enabled" : "read disabled", fd);
+                errno = savedErrno;
+            }
+#endif
             thisPtr->status_ = ConnStatus::Disconnecting;
             thisPtr->handleClose();
 

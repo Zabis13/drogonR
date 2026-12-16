@@ -248,8 +248,14 @@ test_that("client-initiated disconnect fires on_close server-side", {
       } else {
         detail <- "Маркер on_close не появился за 10 секунд"
       }
-      detail <- sprintf("%s; client closed=%s, code=%s",
-                        detail, h$closed, h$close_code)
+      client_time <- if (h$closed) {
+        sprintf("%.3f s", as.numeric(difftime(h$closed_at, started, units = "secs")))
+      } else {
+        "pending"
+      }
+      detail <- sprintf("%s; websocket %s client onClose=%s, code=%s",
+                        detail, as.character(utils::packageVersion("websocket")),
+                        client_time, h$close_code)
       trace <- "No TCP trace recorded"
       if (file.exists(trace_path)) {
         events <- readLines(trace_path, warn = FALSE)

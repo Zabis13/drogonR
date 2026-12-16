@@ -208,10 +208,8 @@ test_that("binary frames set binary=TRUE and can be sent back as binary", {
 test_that("client-initiated disconnect fires on_close server-side", {
   ws_reqs()
 
-  # on_close pushes nothing back (the socket is gone), so we prove it ran
-  # by its side effect: it appends to a file the test can read. The child
-  # writes to a path we pass in via an env var baked into the setup.
   close_marker <- tempfile("ws-close-")
+  on.exit(unlink(c(close_marker, paste0(close_marker, ".tmp"))), add = TRUE)
   setup <- local({
     marker <- close_marker
     function(app) {
@@ -219,8 +217,12 @@ test_that("client-initiated disconnect fires on_close server-side", {
         dr_get("/__ping__", function(req) "pong") |>
         dr_ws("/ws",
               on_message = function(conn, msg, binary) dr_ws_send(conn, msg),
-              on_close   = function(conn) cat("closed\n", file = marker,
-                                              append = TRUE))
+              on_close   = function(conn, code, clean) {
+                # Publish the complete record in one rename for the parent.
+                tmp <- paste0(marker, ".tmp")
+                saveRDS(list(time = Sys.time(), code = code, clean = clean), tmp)
+                stopifnot(file.rename(tmp, marker))
+              })
     }
   })
 
@@ -228,12 +230,26 @@ test_that("client-initiated disconnect fires on_close server-side", {
     h <- ws_open(port, "/ws")
     h$ws$send("hi")
     expect_true(ws_wait_messages(h, 1L))
-    h$ws$close()                       # client tears the socket down
-    # give the server a moment to run on_close, then check the marker.
-    ok <- ws_pump_until(function() file.exists(close_marker) &&
-                          length(readLines(close_marker)) >= 1L,
-                        timeout = 5)
-    expect_true(ok)
+    started <- Sys.time()
+    h$ws$close()
+    has_marker <- function() file.exists(close_marker)
+    ok <- ws_pump_until(has_marker, timeout = 5)
+    detail <- NULL
+    if (!ok) {
+      # The extra wait only diagnoses a failure of the original 5 s check.
+      remaining <- 10 - as.numeric(difftime(Sys.time(), started, units = "secs"))
+      if (ws_pump_until(has_marker, timeout = max(0, remaining))) {
+        marker <- readRDS(close_marker)
+        elapsed <- as.numeric(difftime(marker$time, started, units = "secs"))
+        detail <- sprintf("on_close ran after %.3f s (code=%s, clean=%s)",
+                          elapsed, marker$code, marker$clean)
+      } else {
+        detail <- "Маркер on_close не появился за 10 секунд"
+      }
+      detail <- sprintf("%s; client closed=%s, code=%s",
+                        detail, h$closed, h$close_code)
+    }
+    expect_true(ok, info = detail)
     expect_true(ws_pump_until(function() h$closed))
     expect_identical(h$close_code, 1000L)
   })

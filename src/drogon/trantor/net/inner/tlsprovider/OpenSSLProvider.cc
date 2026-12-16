@@ -72,7 +72,7 @@ inline bool loadWindowsSystemCert(X509_STORE *store)
 
 inline bool verifyCommonName(X509 *cert, const std::string &hostname)
 {
-    X509_NAME *subjectName = X509_get_subject_name(cert);
+    auto *subjectName = X509_get_subject_name(cert);
 
     if (subjectName != nullptr)
     {
@@ -116,7 +116,11 @@ inline bool verifyAltName(X509 *cert, const std::string &hostname)
 #else
             auto name = (const char *)ASN1_STRING_data(val->d.ia5);
 #endif
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L && !defined(LIBRESSL_VERSION_NUMBER)
+            auto name_len = (size_t)ASN1_STRING_get_length(val->d.ia5);
+#else
             auto name_len = (size_t)ASN1_STRING_length(val->d.ia5);
+#endif
             good = utils::verifySslName(std::string(name, name + name_len),
                                         hostname);
         }

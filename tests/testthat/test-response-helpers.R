@@ -2,47 +2,6 @@
 # dr_text, dr_html, dr_redirect, dr_file (incl. MIME detection,
 # download_as, missing path, oversize guard).
 
-free_port <- function() sample(20000:65000, 1)
-
-wait_ready <- function(port, path = "/__ping__", timeout = 10) {
-  Sys.sleep(0.5)
-  deadline <- Sys.time() + timeout
-  url <- sprintf("http://127.0.0.1:%d%s", port, path)
-  repeat {
-    ok <- tryCatch({
-      r <- httr2::request(url) |>
-        httr2::req_timeout(1) |>
-        httr2::req_error(is_error = function(resp) FALSE) |>
-        httr2::req_perform()
-      !is.null(r)
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("server did not become reachable on :%d within %ds",
-                   port, timeout))
-    }
-    Sys.sleep(0.1)
-  }
-}
-
-spawn_server <- function(setup, port) {
-  script <- testthat::test_path("server-script.R")
-  rds    <- tempfile("drogonR-test-", fileext = ".rds")
-  saveRDS(list(setup = setup, port = port), rds)
-  proc <- processx::process$new(
-    command = file.path(R.home("bin"), "Rscript"),
-    args    = c("--vanilla", script, rds),
-    stdout  = "|", stderr = "|")
-  attr(proc, "rds") <- rds
-  proc
-}
-
-stop_server <- function(proc) {
-  rds <- attr(proc, "rds")
-  if (proc$is_alive()) tryCatch(proc$kill(), error = function(e) NULL)
-  if (!is.null(rds) && file.exists(rds)) unlink(rds, force = TRUE)
-}
-
 GET <- function(port, path, ...) {
   req <- httr2::request(sprintf("http://127.0.0.1:%d%s", port, path)) |>
     httr2::req_error(is_error = function(resp) FALSE)
@@ -59,12 +18,11 @@ test_that("dr_text sets text/plain; charset=utf-8", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
   proc <- spawn_server(function(app) {
     app |> dr_get("/t", function(req) dr_text("hello"))
-  }, port)
+  })
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/t")
+  port <- attr(proc, "port")
 
   r <- GET(port, "/t")
   expect_equal(httr2::resp_status(r), 200L)
@@ -77,12 +35,11 @@ test_that("dr_html sets text/html; charset=utf-8", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
   proc <- spawn_server(function(app) {
     app |> dr_get("/h", function(req) dr_html("<h1>hi</h1>"))
-  }, port)
+  })
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/h")
+  port <- attr(proc, "port")
 
   r <- GET(port, "/h")
   expect_equal(httr2::resp_status(r), 200L)
@@ -95,15 +52,14 @@ test_that("dr_redirect sets Location header and 302 by default", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
   proc <- spawn_server(function(app) {
     app |>
       dr_get("/old", function(req) dr_redirect("/new")) |>
       dr_get("/perm", function(req) dr_redirect("/elsewhere",
                                                 status = 301L))
-  }, port)
+  })
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/old")
+  port <- attr(proc, "port")
 
   # Disable httr2's automatic redirect-following so we can inspect the
   # 302 response itself.
@@ -142,7 +98,6 @@ test_that("dr_file serves bytes with auto-detected MIME", {
   blob_path  <- file.path(tmpdir, "binary.unknown_ext_xyz")
   writeBin(as.raw(0:9), blob_path)
 
-  port <- free_port()
   # Capture the paths into the closure so the child process sees them.
   paths <- list(png = png_path, json = json_path, blob = blob_path)
   proc <- spawn_server(function(app) {
@@ -152,9 +107,9 @@ test_that("dr_file serves bytes with auto-detected MIME", {
       dr_get("/blob", function(req) dr_file(paths$blob)) |>
       dr_get("/dl",   function(req) dr_file(paths$png,
                                              download_as = "saved.png"))
-  }, port)
+  })
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/png")
+  port <- attr(proc, "port")
 
   r_png <- GET(port, "/png")
   expect_equal(httr2::resp_status(r_png), 200L)
@@ -178,12 +133,11 @@ test_that("dr_file errors on missing path (caught as 500)", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
   proc <- spawn_server(function(app) {
     app |> dr_get("/x", function(req) dr_file("/nonexistent/path/zzz"))
-  }, port)
+  })
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/x")
+  port <- attr(proc, "port")
 
   r <- GET(port, "/x")
   expect_equal(httr2::resp_status(r), 500L)

@@ -11,51 +11,12 @@ skip_if_no_deps <- function() {
   testthat::skip_if_not_installed("processx")
 }
 
-free_port <- function() sample(20000:65000, 1)
-
-wait_ready <- function(port, path = "/__ping__", timeout = 10) {
-  Sys.sleep(0.5)
-  deadline <- Sys.time() + timeout
-  url <- sprintf("http://127.0.0.1:%d%s", port, path)
-  repeat {
-    ok <- tryCatch({
-      httr2::request(url) |>
-        httr2::req_timeout(1) |>
-        httr2::req_error(is_error = function(resp) FALSE) |>
-        httr2::req_perform()
-      TRUE
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("plumber-shim server did not respond on :%d within %ds",
-                   port, timeout))
-    }
-    Sys.sleep(0.1)
-  }
-}
-
-spawn_plumber <- function(plumber_R, port) {
-  script <- testthat::test_path("server-script-plumber.R")
-  proc <- processx::process$new(
-    command = file.path(R.home("bin"), "Rscript"),
-    args    = c("--vanilla", script, plumber_R, as.character(port)),
-    stdout  = "|", stderr = "|")
-  proc
-}
-
-stop_proc <- function(proc) {
-  if (proc$is_alive()) tryCatch(proc$kill(), error = function(e) NULL)
-}
-
 # Write a plumber.R that exercises every supported feature: GETs with
 # typed and untyped path params, POST with JSON body, query params,
 # req injection, list/df/string return shapes.
 write_plumber_app <- function() {
   tmp <- tempfile(fileext = ".R")
   writeLines(c(
-    "#* @get /__ping__",
-    "function() 'pong'",
-    "",
     "#* @get /hello",
     "function() 'hello world'",
     "",
@@ -104,11 +65,11 @@ PUT <- function(port, path) {
 
 test_that("pr_run serves plumber routes end-to-end", {
   skip_if_no_deps()
-  port <- free_port()
   app  <- write_plumber_app()
-  proc <- suppressWarnings(spawn_plumber(app, port))
-  on.exit({ stop_proc(proc); unlink(app) }, add = TRUE)
-  wait_ready(port, "/__ping__")
+  on.exit(unlink(app), add = TRUE)
+  proc <- spawn_script("server-script-plumber.R", function(port) c(app, port))
+  on.exit(stop_server(proc), add = TRUE)
+  port <- attr(proc, "port")
 
   if (file.exists("/proc/net/tcp")) {
     listeners <- readLines("/proc/net/tcp", warn = FALSE)

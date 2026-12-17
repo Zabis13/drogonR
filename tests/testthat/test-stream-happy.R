@@ -2,62 +2,17 @@
 # and verifies every chunk arrived in order. Heavy: real server in a
 # child Rscript.
 
-free_port <- function() sample(20000:65000, 1)
-
-wait_ready <- function(port, path = "/__ping__", timeout = 10) {
-  Sys.sleep(0.5)
-  deadline <- Sys.time() + timeout
-  url <- sprintf("http://127.0.0.1:%d%s", port, path)
-  repeat {
-    ok <- tryCatch({
-      r <- httr2::request(url) |>
-        httr2::req_timeout(1) |>
-        httr2::req_error(is_error = function(resp) FALSE) |>
-        httr2::req_perform()
-      !is.null(r)
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("server did not become reachable on :%d within %ds",
-                   port, timeout))
-    }
-    Sys.sleep(0.1)
-  }
-}
-
-spawn_server <- function(setup, port) {
-  script <- testthat::test_path("server-script.R")
-  rds    <- tempfile("drogonR-test-", fileext = ".rds")
-  saveRDS(list(setup = setup, port = port), rds)
-  proc <- processx::process$new(
-    command = file.path(R.home("bin"), "Rscript"),
-    args    = c("--vanilla", script, rds),
-    stdout  = "|", stderr = "|")
-  attr(proc, "rds") <- rds
-  proc
-}
-
-stop_server <- function(proc) {
-  rds <- attr(proc, "rds")
-  if (proc$is_alive()) {
-    tryCatch(proc$kill(), error = function(e) NULL)
-  }
-  if (!is.null(rds) && file.exists(rds)) unlink(rds, force = TRUE)
-}
-
 test_that("dr_stream pumps N chunks and closes with done = TRUE", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
   skip_if_not_installed("processx")
 
-  port <- free_port()
   N    <- 5L
 
   setup <- local({
     n <- N
     function(app) {
       app |>
-        dr_get("/__ping__", function(req) "pong") |>
         dr_get("/sse", function(req) {
           dr_stream(
             state = list(i = 0L),
@@ -74,7 +29,7 @@ test_that("dr_stream pumps N chunks and closes with done = TRUE", {
   })
 
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
-  proc <- spawn_server(setup, port)
+  proc <- spawn_server(setup)
   on.exit({
     if (failed$any) {
       out <- tryCatch(proc$read_output(), error = function(e) "")
@@ -85,7 +40,7 @@ test_that("dr_stream pumps N chunks and closes with done = TRUE", {
     stop_server(proc)
   }, add = TRUE)
 
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   url <- sprintf("http://127.0.0.1:%d/sse", port)
   resp <- tryCatch(
@@ -114,11 +69,8 @@ test_that("dr_stream_sse formats SSE frames and splits multi-line data", {
   skip_if_not_installed("httr2")
   skip_if_not_installed("processx")
 
-  port <- free_port()
-
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_get("/sse", function(req) {
         dr_stream_sse(
           state = list(i = 0L),
@@ -137,7 +89,7 @@ test_that("dr_stream_sse formats SSE frames and splits multi-line data", {
   }
 
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
-  proc <- spawn_server(setup, port)
+  proc <- spawn_server(setup)
   on.exit({
     if (failed$any) {
       out <- tryCatch(proc$read_output(), error = function(e) "")
@@ -148,7 +100,7 @@ test_that("dr_stream_sse formats SSE frames and splits multi-line data", {
     stop_server(proc)
   }, add = TRUE)
 
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   resp <- tryCatch(
     httr2::request(sprintf("http://127.0.0.1:%d/sse", port)) |>

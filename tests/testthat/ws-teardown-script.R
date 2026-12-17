@@ -7,22 +7,27 @@
 #
 # Invocation: Rscript --vanilla ws-teardown-script.R <port>
 
+source(Sys.getenv("DROGONR_TEST_HELPER"))
+mark <- child_startup()
 args <- commandArgs(trailingOnly = TRUE)
 port <- as.integer(args[[1L]])
 
 suppressPackageStartupMessages(library(drogonR))
+mark("drogonR loaded")
 
 got <- new.env(parent = emptyenv()); got$any <- FALSE
 
 app <- dr_app()
-app <- dr_get(app, "/__ping__", function(req) "pong")
+install_test_ready(app, mark)
 app <- dr_ws(app, "/ws",
   on_message = function(conn, msg, binary) {
     got$any <- TRUE
     dr_ws_send(conn, msg)
   })
 
+mark("WebSocket routes configured")
 dr_serve(app, port = port, threads = 1L)
+mark("dr_serve returned")
 cat("SERVING\n"); flush(stdout())
 
 # Pump until the parent's client has sent a message (so a session is

@@ -11,6 +11,8 @@
 # fresh Rscript ensures geterrmessage() in the C bridge sees only this
 # request's error, not stale state inherited via fork() from the
 # testthat supervisor.
+source(Sys.getenv("DROGONR_TEST_HELPER"))
+mark <- child_startup()
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) != 1L) {
   writeLines("server-script: expected 1 argument (rds_path)",
@@ -18,13 +20,14 @@ if (length(args) != 1L) {
   quit(status = 2L, save = "no", runLast = FALSE)
 }
 cfg <- readRDS(args[[1L]])
+mark("Configuration read")
 
 suppressPackageStartupMessages(library(drogonR))
-
-app <- cfg$setup(dr_app())
-# Optional egress shaping; absent from most payloads, hence the defaults.
-dr_serve(app, port = as.integer(cfg$port), threads = 1L,
-         bandwidth       = if (is.null(cfg$bandwidth)) 0 else cfg$bandwidth,
-         bandwidth_burst = cfg$bandwidth_burst)
+mark("drogonR loaded")
+app <- install_test_ready(cfg$setup(dr_app()), mark)
+mark("Routes configured")
+cfg$setup <- NULL
+do.call(dr_serve, c(list(app = app), cfg))
+mark("dr_serve returned")
 
 repeat later::run_now(timeoutSecs = 3600)

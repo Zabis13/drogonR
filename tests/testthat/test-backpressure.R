@@ -12,52 +12,14 @@
 # threads >= 2 makes response order non-deterministic — only the first
 # two invariants are meaningful there.
 
-free_port <- function() sample(20000:65000, 1)
-
-wait_ready <- function(port, path = "/__ping__", timeout = 10) {
-  Sys.sleep(0.5)
-  deadline <- Sys.time() + timeout
-  url <- sprintf("http://127.0.0.1:%d%s", port, path)
-  repeat {
-    ok <- tryCatch({
-      r <- httr2::request(url) |>
-        httr2::req_timeout(1) |>
-        httr2::req_error(is_error = function(resp) FALSE) |>
-        httr2::req_perform()
-      !is.null(r)
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("server did not become reachable on :%d within %ds",
-                   port, timeout))
-    }
-    Sys.sleep(0.1)
-  }
-}
-
-hard_kill <- function(pid) {
-  suppressWarnings(system2("pkill", c("-KILL", "-P", pid),
-                           stdout = FALSE, stderr = FALSE))
-  suppressWarnings(tools::pskill(pid, tools::SIGKILL))
-  Sys.sleep(0.2)
-}
-
-# Spawn a server in a forked child with a single slow route. The
-# 50 ms sleep is well above the loopback RTT, so by the time request
-# k is being dispatched, requests k+1..N are already enqueued.
-spawn_slow_server <- function(port, threads, max_queue = 1024L,
-                              sleep_s = 0.05) {
-  force(port); force(threads); force(max_queue); force(sleep_s)
-  parallel::mcparallel({
-    library(drogonR)
-    app <- dr_app() |>
-      dr_get("/slow", function(req) {
-        Sys.sleep(sleep_s)
-        dr_query(req, "id")
-      })
-    dr_serve(app, port = port, threads = threads, max_queue = max_queue)
-    repeat later::run_now(timeoutSecs = 3600)
-  })
+spawn_slow_server <- function(threads, max_queue = 1024L, sleep_s = 0.05) {
+  force(sleep_s)
+  spawn_server(function(app) {
+    dr_get(app, "/slow", function(req) {
+      Sys.sleep(sleep_s)
+      dr_query(req, "id")
+    })
+  }, threads = threads, max_queue = max_queue)
 }
 
 # Hammer the server with N concurrent /slow?id=k requests using
@@ -90,12 +52,10 @@ hammer <- function(port, n) {
 test_that("threads=1: all requests answered, no duplicates, FIFO preserved", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
-  skip_if_not_installed("parallel")
 
-  port <- free_port()
-  job  <- spawn_slow_server(port, threads = 1L)
-  on.exit(hard_kill(job$pid), add = TRUE)
-  wait_ready(port, "/slow?id=0")
+  proc <- spawn_slow_server(threads = 1L)
+  on.exit(stop_server(proc), add = TRUE)
+  port <- attr(proc, "port")
 
   n   <- 30L
   res <- hammer(port, n)
@@ -109,12 +69,10 @@ test_that("threads=1: all requests answered, no duplicates, FIFO preserved", {
 test_that("threads=2: all requests answered, no duplicates (order not asserted)", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
-  skip_if_not_installed("parallel")
 
-  port <- free_port()
-  job  <- spawn_slow_server(port, threads = 2L)
-  on.exit(hard_kill(job$pid), add = TRUE)
-  wait_ready(port, "/slow?id=0")
+  proc <- spawn_slow_server(threads = 2L)
+  on.exit(stop_server(proc), add = TRUE)
+  port <- attr(proc, "port")
 
   n   <- 30L
   res <- hammer(port, n)
@@ -125,12 +83,10 @@ test_that("threads=2: all requests answered, no duplicates (order not asserted)"
   expect_setequal(res$body, as.character(seq_len(n)))   # all ids, any order
 })
 
-test_that("max_queue=10 sheds excess load with HTTP 503", {
+test_that("max_queue=1 sheds excess load with HTTP 503", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
-  skip_if_not_installed("parallel")
 
-  port <- free_port()
   n    <- 30L
   # max_queue = 1 plus a slow handler (0.5 s) is a deliberately
   # extreme overload. Three invariants matter, in order of importance:
@@ -142,10 +98,10 @@ test_that("max_queue=10 sheds excess load with HTTP 503", {
   #      shed to 0.
   #   3. ok >= 1       — at least one request got through (otherwise
   #      we'd be testing a broken server, not backpressure).
-  job <- spawn_slow_server(port, threads = 1L,
+  proc <- spawn_slow_server(threads = 1L,
                            max_queue = 1L, sleep_s = 0.5)
-  on.exit(hard_kill(job$pid), add = TRUE)
-  wait_ready(port, "/slow?id=0")
+  on.exit(stop_server(proc), add = TRUE)
+  port <- attr(proc, "port")
 
   res <- hammer(port, n)
 

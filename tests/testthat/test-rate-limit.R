@@ -4,49 +4,6 @@
 #
 # Heavy: spawns a real Rscript server per test.
 
-free_port <- function() sample(20000:65000, 1)
-
-wait_ready <- function(port, path = "/__ping__", timeout = 10) {
-  Sys.sleep(0.5)
-  deadline <- Sys.time() + timeout
-  url <- sprintf("http://127.0.0.1:%d%s", port, path)
-  repeat {
-    ok <- tryCatch({
-      r <- httr2::request(url) |>
-        httr2::req_timeout(1) |>
-        httr2::req_error(is_error = function(resp) FALSE) |>
-        httr2::req_perform()
-      !is.null(r)
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("server did not become reachable on :%d within %ds",
-                   port, timeout))
-    }
-    Sys.sleep(0.1)
-  }
-}
-
-spawn_server <- function(setup, port) {
-  script <- testthat::test_path("server-script.R")
-  rds    <- tempfile("drogonR-rl-test-", fileext = ".rds")
-  saveRDS(list(setup = setup, port = port), rds)
-  proc <- processx::process$new(
-    command = file.path(R.home("bin"), "Rscript"),
-    args    = c("--vanilla", script, rds),
-    stdout  = "|", stderr = "|")
-  attr(proc, "rds") <- rds
-  proc
-}
-
-stop_server <- function(proc) {
-  rds <- attr(proc, "rds")
-  if (proc$is_alive()) {
-    tryCatch(proc$kill(), error = function(e) NULL)
-  }
-  if (!is.null(rds) && file.exists(rds)) unlink(rds, force = TRUE)
-}
-
 # Hit `path` `n` times sequentially and return the response status codes.
 hit_n <- function(port, path, n, timeout = 2) {
   vapply(seq_len(n), function(i) {
@@ -65,11 +22,8 @@ test_that("per_route RL: capacity exhausted → 429 with Retry-After, prefix-mat
   skip_if_not_installed("httr2")
   skip_if_not_installed("processx")
 
-  port <- free_port()
-
   setup <- function(app) {
     app |>
-      dr_get("/__ping__",   function(req) "pong") |>
       dr_get("/api/limited", function(req) "u") |>
       dr_get("/health",      function(req) "ok") |>
       # window deliberately long so the 4 hits in this test stay inside
@@ -78,7 +32,7 @@ test_that("per_route RL: capacity exhausted → 429 with Retry-After, prefix-mat
   }
 
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
-  proc <- spawn_server(setup, port)
+  proc <- spawn_server(setup)
   on.exit({
     if (failed$any) {
       out <- tryCatch(proc$read_output(), error = function(e) "")
@@ -89,7 +43,7 @@ test_that("per_route RL: capacity exhausted → 429 with Retry-After, prefix-mat
     stop_server(proc)
   }, add = TRUE)
 
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   codes <- hit_n(port, "/api/limited", 4L)
   if (!identical(codes, c(200L, 200L, 429L, 429L))) failed$any <- TRUE
@@ -121,11 +75,8 @@ test_that("per_route scope: two prefix-matched routes have independent buckets",
   skip_if_not_installed("httr2")
   skip_if_not_installed("processx")
 
-  port <- free_port()
-
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_get("/api/a",    function(req) "a") |>
       dr_get("/api/b",    function(req) "b") |>
       dr_rate_limit(capacity = 2L, window = 30, routes = "/api/",
@@ -133,7 +84,7 @@ test_that("per_route scope: two prefix-matched routes have independent buckets",
   }
 
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
-  proc <- spawn_server(setup, port)
+  proc <- spawn_server(setup)
   on.exit({
     if (failed$any) {
       out <- tryCatch(proc$read_output(), error = function(e) "")
@@ -144,7 +95,7 @@ test_that("per_route scope: two prefix-matched routes have independent buckets",
     stop_server(proc)
   }, add = TRUE)
 
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   # Drain /api/a's bucket. /api/b should still be fully available.
   a_codes <- hit_n(port, "/api/a", 3L)
@@ -162,11 +113,8 @@ test_that("global scope: one shared bucket across all matched routes", {
   skip_if_not_installed("httr2")
   skip_if_not_installed("processx")
 
-  port <- free_port()
-
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_get("/api/a",    function(req) "a") |>
       dr_get("/api/b",    function(req) "b") |>
       dr_rate_limit(capacity = 2L, window = 30, routes = "/api/",
@@ -174,7 +122,7 @@ test_that("global scope: one shared bucket across all matched routes", {
   }
 
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
-  proc <- spawn_server(setup, port)
+  proc <- spawn_server(setup)
   on.exit({
     if (failed$any) {
       out <- tryCatch(proc$read_output(), error = function(e) "")
@@ -185,7 +133,7 @@ test_that("global scope: one shared bucket across all matched routes", {
     stop_server(proc)
   }, add = TRUE)
 
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   # 1 hit on /api/a, 1 hit on /api/b → bucket exhausted; both routes 429.
   a1 <- hit_n(port, "/api/a", 1L)
@@ -206,17 +154,14 @@ test_that("fixed_window: bucket refills after window elapses", {
   skip_if_not_installed("httr2")
   skip_if_not_installed("processx")
 
-  port <- free_port()
-
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_get("/refills",  function(req) "ok") |>
       dr_rate_limit(capacity = 1L, window = 1, type = "fixed_window")
   }
 
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
-  proc <- spawn_server(setup, port)
+  proc <- spawn_server(setup)
   on.exit({
     if (failed$any) {
       out <- tryCatch(proc$read_output(), error = function(e) "")
@@ -227,7 +172,7 @@ test_that("fixed_window: bucket refills after window elapses", {
     stop_server(proc)
   }, add = TRUE)
 
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   first  <- hit_n(port, "/refills", 1L)
   second <- hit_n(port, "/refills", 1L)

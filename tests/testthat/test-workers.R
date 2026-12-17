@@ -5,27 +5,60 @@
 # locally (which can only run once per process); only worker children
 # do, and each child is a fresh R session.
 
-free_port <- function() sample(20000:65000, 1)
-
-wait_ready <- function(port, path = "/__ping__", timeout = 20) {
-  Sys.sleep(0.5)
-  deadline <- Sys.time() + timeout
-  url <- sprintf("http://127.0.0.1:%d%s", port, path)
-  repeat {
-    ok <- tryCatch({
-      r <- httr2::request(url) |>
-        httr2::req_timeout(1) |>
-        httr2::req_error(is_error = function(resp) FALSE) |>
-        httr2::req_perform()
-      !is.null(r)
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("server did not become reachable on :%d within %ds",
-                   port, timeout))
-    }
-    Sys.sleep(0.1)
+# RDS preserves the shared app environment. Mount the PID file in each
+# worker's own tempdir before that process registers its routes.
+worker_setup <- function(app, hook, path, helper) {
+  force(app)
+  force(hook)
+  force(path)
+  force(helper)
+  function() {
+    source(helper, local = TRUE)
+    mark <- startup_logger(path)
+    mark("Worker hook entered (configuration and drogonR loaded)")
+    if (!is.null(hook)) hook()
+    install_test_ready(app, mark)
+    mark("Worker hook completed")
   }
+}
+# Load the helpers in the worker, keeping the supervisor's test environment
+# out of the RDS payload.
+environment(worker_setup) <- baseenv()
+
+start_workers <- function(app, workers = 2L, on_worker_start = NULL, ...) {
+  helper <- normalizePath(testthat::test_path("helper-server.R"))
+  logs <- c(stdout = tempfile(), stderr = tempfile())
+  on.exit(unlink(logs))
+  launch <- function(port, path) {
+    mark <- startup_logger(path)
+    setup <- worker_setup(app, on_worker_start, path, helper)
+    # dr_serve() starts workers with inherited stdout and stderr. Redirect
+    # just for the spawn, restoring the supervisor's descriptors on return.
+    stopifnot(file.create(logs))
+    out <- processx::conn_create_file(logs[["stdout"]], write = TRUE)
+    on.exit(close(out), add = TRUE)
+    err <- processx::conn_create_file(logs[["stderr"]], write = TRUE)
+    on.exit(close(err), add = TRUE)
+    old_out <- processx::conn_set_stdout(out, drop = FALSE)
+    on.exit({
+      processx::conn_set_stdout(old_out)
+      close(old_out)
+    }, add = TRUE)
+    old_err <- processx::conn_set_stderr(err, drop = FALSE)
+    on.exit({
+      processx::conn_set_stderr(old_err)
+      close(old_err)
+    }, add = TRUE)
+    mark(sprintf("Starting %d workers", workers))
+    suppressMessages(dr_serve(app, port = port, workers = workers,
+                              on_worker_start = setup, ...))
+    mark("Supervisor dr_serve returned")
+    children <- drogonR:::.drogonR_state$worker_procs
+    attr(children, "logs") <- logs
+    children
+  }
+  server <- start_test_server(launch, cleanup = dr_stop, timeout = 20)
+  server$port
 }
 
 count_listeners <- function(port) {
@@ -61,13 +94,10 @@ test_that("workers > 1 binds N listeners on the same port (SO_REUSEPORT)", {
   skip_if_not_installed("httr2")
   skip_if_not_installed("parallel")
 
-  port <- free_port()
   app <- dr_app() |>
     dr_get("/ok", function(req) "ok")
-  suppressMessages(dr_serve(app, port = port, threads = 1L, workers = 3L))
+  port <- start_workers(app, workers = 3L)
   on.exit(dr_stop(), add = TRUE)
-
-  wait_ready(port, "/ok")
 
   expect_equal(count_listeners(port), 3L)
 })
@@ -77,23 +107,22 @@ test_that("on_worker_start runs once per worker before serving", {
   skip_if_not_installed("httr2")
   skip_if_not_installed("parallel")
 
-  port <- free_port()
   marker_dir <- tempfile("drogonR-mark-")
   dir.create(marker_dir)
+  on.exit(unlink(marker_dir, recursive = TRUE), add = TRUE)
 
   app <- dr_app() |>
     dr_get("/ok", function(req) "ok")
-  suppressMessages(dr_serve(app, port = port, threads = 1L, workers = 2L,
-           on_worker_start = function() {
-             file.create(file.path(marker_dir, paste0(Sys.getpid())))
-           }))
+  start_workers(app, on_worker_start = function() {
+    cat("started\n", file = file.path(marker_dir, Sys.getpid()), append = TRUE)
+  })
   on.exit(dr_stop(), add = TRUE)
-
-  wait_ready(port, "/ok")
-  Sys.sleep(0.5)
-
-  markers <- list.files(marker_dir)
-  expect_equal(length(markers), 2L)
+  # Ignore markers left by a failed startup attempt.
+  pids <- dr_status()$pid
+  expect_length(pids, 2L)
+  for (pid in pids) {
+    expect_identical(readLines(file.path(marker_dir, pid)), "started")
+  }
 })
 
 test_that("on_worker_start failure: child exits, supervisor sees dead pids", {
@@ -108,11 +137,8 @@ test_that("on_worker_start failure: child exits, supervisor sees dead pids", {
            on_worker_start = function() stop("nope")))
   on.exit(dr_stop(), add = TRUE)
 
-  # Children should die almost immediately. Give them a moment, then
-  # check via dr_status() — both must be dead, and nothing must be
-  # listening on the port. dr_status() emits a `worker pid=... has
-  # exited` message() per dead child — expected here, suppress.
-  Sys.sleep(2)
+  # This test expects startup to fail. Never retry it.
+  for (child in drogonR:::.drogonR_state$worker_procs) child$wait(2000L)
   s <- suppressMessages(dr_status())
   expect_equal(nrow(s), 2L)
   expect_true(all(!s$alive))
@@ -123,12 +149,10 @@ test_that("dr_status reports live workers", {
   skip_if_not_installed("httr2")
   skip_if_not_installed("parallel")
 
-  port <- free_port()
   app <- dr_app() |>
     dr_get("/ok", function(req) "ok")
-  suppressMessages(dr_serve(app, port = port, threads = 1L, workers = 2L))
+  start_workers(app)
   on.exit(dr_stop(), add = TRUE)
-  wait_ready(port, "/ok")
 
   s <- dr_status()
   expect_equal(nrow(s), 2L)
@@ -142,17 +166,17 @@ test_that("dr_stop reaps workers and clears state", {
   skip_if_not_installed("httr2")
   skip_if_not_installed("parallel")
 
-  port <- free_port()
   app <- dr_app() |>
     dr_get("/ok", function(req) "ok")
-  suppressMessages(dr_serve(app, port = port, threads = 1L, workers = 2L))
-  wait_ready(port, "/ok")
+  start_workers(app)
+  on.exit(dr_stop(), add = TRUE)
 
+  children <- drogonR:::.drogonR_state$worker_procs
   pids_before <- dr_status()$pid
   expect_length(pids_before, 2L)
 
   dr_stop()
-  Sys.sleep(1)
+  for (child in children) child$wait(1000L)
   expect_equal(nrow(dr_status()), 0L)
 
   # Children should no longer exist on the OS. (kill -0 returns
@@ -167,16 +191,12 @@ test_that("dr_stop reaps workers and clears state", {
 test_that("workers install WebSocket routes and per-worker rate limits", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
-  port <- free_port()
   app <- dr_app() |>
-    dr_get("/ready", function(req) "ok") |>
     dr_get("/limited", function(req) "ok") |>
     dr_rate_limit(capacity = 1L, window = 60, routes = "/limited") |>
     dr_ws("/ws", function(conn, msg, binary) dr_ws_send(conn, msg))
-  suppressMessages(dr_serve(app, port, workers = 2L, host = "127.0.0.1",
-                            bandwidth = 1024 * 1024))
+  port <- start_workers(app, host = "127.0.0.1", bandwidth = 1024 * 1024)
   on.exit(dr_stop(), add = TRUE)
-  wait_ready(port, "/ready")
   ws_wire_client(port, function(con) {
     writeBin(ws_packet(1, "echo"), con)
     ws_read_packet(con, 1, "echo")
@@ -195,14 +215,11 @@ test_that("workers restore native streaming and WebSocket handlers", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
   ensure_cpp_backend()
-  port <- free_port()
   app <- dr_app() |>
-    dr_get("/ready", function(req) "ok") |>
     dr_post_cpp_stream("/tick", "drogonRtestbackend", "tick") |>
     dr_ws_cpp("/ws", "drogonRtestbackend", "ws_echo")
-  suppressMessages(dr_serve(app, port, workers = 2L, host = "localhost"))
+  port <- start_workers(app, host = "localhost")
   on.exit(dr_stop(), add = TRUE)
-  wait_ready(port, "/ready")
   resp <- httr2::request(sprintf("http://127.0.0.1:%d/tick", port)) |>
     httr2::req_body_raw(charToRaw("2")) |>
     httr2::req_timeout(5) |>

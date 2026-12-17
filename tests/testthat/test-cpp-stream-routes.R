@@ -5,84 +5,14 @@
 #
 # Heavy: real Rscript server, real TCP, real HTTP round-trips.
 
-free_port_cs <- function() {
-  # Check the bind before starting Rscript. Another process can still claim
-  # the port between close() and dr_serve(), so report child errors below.
-  for (port in sample(20000:32000, 32L)) {
-    listener <- tryCatch(suppressWarnings(serverSocket(port)),
-                         error = function(e) NULL)
-    if (is.null(listener)) next
-    close(listener)
-    return(port)
-  }
-  stop("cpp-stream: could not bind any of 32 candidate ports", call. = FALSE)
-}
-
-wait_ready_cs <- function(proc, port, timeout = 10) {
-  last_error <- "no connection attempted"
-  fail <- function(reason) {
-    status <- proc$get_exit_status()
-    out <- tryCatch(proc$read_output(), error = function(e) conditionMessage(e))
-    err <- tryCatch(proc$read_error(), error = function(e) conditionMessage(e))
-    stop(sprintf(paste0("cpp-stream server %s (port=%d, pid=%d, exit=%s)\n",
-                        "Last connection attempt: %s\n",
-                        "---- child stdout ----\n%s\n---- child stderr ----\n%s"),
-                 reason, port, proc$get_pid(),
-                 if (is.null(status)) "running" else as.character(status),
-                 last_error, out, err), call. = FALSE)
-  }
-  deadline <- Sys.time() + timeout
-  repeat {
-    if (!proc$is_alive()) fail("exited before becoming ready")
-    # A refused connection is expected while the child loads its libraries.
-    con <- tryCatch(suppressWarnings(socketConnection(
-      "127.0.0.1", port = port, blocking = TRUE, open = "r+", timeout = 1)),
-      error = identity)
-    if (!inherits(con, "error")) {
-      close(con)
-      if (!proc$is_alive()) fail("exited during the readiness check")
-      return(invisible(TRUE))
-    }
-    last_error <- conditionMessage(con)
-    if (Sys.time() >= deadline) fail(sprintf("did not start within %ds", timeout))
-    proc$wait(100L)
-  }
-}
-
-spawn_cs_server <- function(routes, port, libdir, cpp_workers = 4L) {
-  script <- testthat::test_path("server-script-cpp.R")
-  rds    <- tempfile("drogonR-cpp-stream-test-", fileext = ".rds")
-  saveRDS(list(port = port, routes = routes,
-               cpp_workers = cpp_workers), rds)
-
-  child_env <- Sys.getenv()
-  child_env["R_LIBS"] <- paste(unique(c(libdir, .libPaths())), collapse = .Platform$path.sep)
-  proc <- processx::process$new(
-    command = file.path(R.home("bin"), "Rscript"),
-    args    = c("--no-save", "--no-restore",
-                "--no-init-file", "--no-site-file",
-                script, rds),
-    env     = child_env,
-    stdout  = "|", stderr = "|")
-  attr(proc, "rds") <- rds
-  proc
-}
-
-stop_cs_server <- function(proc) {
-  rds <- attr(proc, "rds")
-  if (proc$is_alive()) tryCatch(proc$kill(), error = function(e) NULL)
-  if (!is.null(rds) && file.exists(rds)) unlink(rds, force = TRUE)
-}
-
 test_that("cpp-stream handler pushes N chunks via send()", {
   libdir <- ensure_cpp_backend()
-  port <- free_port_cs()
 
   routes <- list(list(method = "POST", path = "/tick",
                       package = "drogonRtestbackend", callable = "tick",
                       kind = "stream"))
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
-  proc <- spawn_cs_server(routes, port, libdir)
+  proc <- spawn_cpp_server(routes, libdir)
   on.exit({
     if (failed$any) {
       out <- tryCatch(proc$read_output(), error = function(e) "")
@@ -90,10 +20,10 @@ test_that("cpp-stream handler pushes N chunks via send()", {
       if (nzchar(out)) message("---- child stdout ----\n", out)
       if (nzchar(err)) message("---- child stderr ----\n", err)
     }
-    stop_cs_server(proc)
+    stop_server(proc)
   }, add = TRUE)
 
-  wait_ready_cs(proc, port)
+  port <- attr(proc, "port")
 
   resp <- tryCatch(
     httr2::request(sprintf("http://127.0.0.1:%d/tick", port)) |>
@@ -125,7 +55,6 @@ test_that("cpp-stream cancel: client disconnect frees the worker promptly", {
   # If cancel works, the worker is released within one 50ms tick and
   # /tick replies in milliseconds.
   libdir <- ensure_cpp_backend()
-  port <- free_port_cs()
 
   routes <- list(
     list(method = "POST", path = "/tick",
@@ -134,7 +63,7 @@ test_that("cpp-stream cancel: client disconnect frees the worker promptly", {
     list(method = "GET",  path = "/tick_long",
          package = "drogonRtestbackend", callable = "tick_long",
          kind = "stream"))
-  proc <- spawn_cs_server(routes, port, libdir, cpp_workers = 1L)
+  proc <- spawn_cpp_server(routes, libdir, cpp_workers = 1L)
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
   on.exit({
     if (failed$any) {
@@ -143,10 +72,10 @@ test_that("cpp-stream cancel: client disconnect frees the worker promptly", {
       if (nzchar(out)) message("---- child stdout ----\n", out)
       if (nzchar(err)) message("---- child stderr ----\n", err)
     }
-    stop_cs_server(proc)
+    stop_server(proc)
   }, add = TRUE)
 
-  wait_ready_cs(proc, port)
+  port <- attr(proc, "port")
 
   # Open raw socket, fire GET /tick_long, read just enough to confirm
   # the worker has picked up the task, then close abruptly.

@@ -9,6 +9,9 @@ event_log_writer <- function(path) {
     writeBin(charToRaw(paste0(record, "\n")), con)
   }
 }
+# The child needs only the captured path and base functions. Do not
+# serialize the test helper environment or its attached package parent.
+environment(event_log_writer) <- baseenv()
 
 # A child may still be appending the last record. Read a fixed byte
 # prefix once and keep the original text for failure diagnostics.

@@ -4,53 +4,11 @@
 # per-connection isolation across concurrent clients. Heavy: real server
 # in a child Rscript, real WS clients via the `websocket` package.
 
-free_port <- function() sample(20000:65000, 1)
-
-wait_ready <- function(port, path = "/__ping__", timeout = 10) {
-  Sys.sleep(0.5)
-  deadline <- Sys.time() + timeout
-  url <- sprintf("http://127.0.0.1:%d%s", port, path)
-  repeat {
-    ok <- tryCatch({
-      r <- httr2::request(url) |>
-        httr2::req_timeout(1) |>
-        httr2::req_error(is_error = function(resp) FALSE) |>
-        httr2::req_perform()
-      !is.null(r)
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("server did not become reachable on :%d within %ds",
-                   port, timeout))
-    }
-    Sys.sleep(0.1)
-  }
-}
-
-spawn_server <- function(setup, port) {
-  script <- testthat::test_path("server-script.R")
-  rds    <- tempfile("drogonR-test-", fileext = ".rds")
-  saveRDS(list(setup = setup, port = port), rds)
-  proc <- processx::process$new(
-    command = file.path(R.home("bin"), "Rscript"),
-    args    = c("--vanilla", script, rds),
-    stdout  = "|", stderr = "|")
-  attr(proc, "rds") <- rds
-  proc
-}
-
-stop_server <- function(proc) {
-  rds <- attr(proc, "rds")
-  if (proc$is_alive()) tryCatch(proc$kill(), error = function(e) NULL)
-  if (!is.null(rds) && file.exists(rds)) unlink(rds, force = TRUE)
-}
-
 # Wrap a test body so the child's stderr surfaces on failure and the
 # server is always reaped.
 with_ws_server <- function(setup, body) {
-  port   <- free_port()
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
-  proc   <- spawn_server(setup, port)
+  proc   <- spawn_server(setup)
   on.exit({
     if (failed$any) {
       err <- tryCatch(proc$read_error(), error = function(e) "")
@@ -59,7 +17,7 @@ with_ws_server <- function(setup, body) {
     stop_server(proc)
   }, add = TRUE)
   withCallingHandlers({
-    wait_ready(port, "/__ping__")
+    port <- attr(proc, "port")
     body(port)
   }, error = function(e) { failed$any <- TRUE },
      expectation_failure = function(e) { failed$any <- TRUE })
@@ -81,7 +39,6 @@ test_that("on_connect and on_close fire, reported back over a side channel", {
   # confirm the client saw the close complete.
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_ws("/ws",
             on_connect = function(conn) dr_ws_send(conn, "welcome"),
             on_message = function(conn, msg, binary) dr_ws_send(conn, msg),
@@ -106,7 +63,6 @@ test_that("dr_ws_close closes the connection from the server side", {
   # Any message triggers a server-initiated close.
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_ws("/ws",
             on_message = function(conn, msg, binary) dr_ws_close(conn))
   }
@@ -126,7 +82,6 @@ test_that("one universal controller dispatches by path", {
   # controller routes by req->path() rather than collapsing paths.
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_ws("/ws/upper",
             on_message = function(conn, msg, binary)
               dr_ws_send(conn, toupper(msg))) |>
@@ -161,7 +116,6 @@ test_that("registering with only on_message does not crash the dispatcher", {
   # message. A route with only on_message must connect and echo cleanly.
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_ws("/ws",
             on_message = function(conn, msg, binary) dr_ws_send(conn, msg))
   }
@@ -185,7 +139,6 @@ test_that("binary frames set binary=TRUE and can be sent back as binary", {
   # ASCII, since the bridge currently marshals the message as an R string.)
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_ws("/ws",
             on_message = function(conn, msg, binary) {
               dr_ws_send(conn, if (binary) "was-binary" else "was-text",
@@ -225,7 +178,6 @@ test_that("client-initiated disconnect fires on_close server-side", {
     function(app) {
       Sys.setenv(DROGONR_TEST_WS_CLOSE_TRACE = paste0(marker, ".trace"))
       app |>
-        dr_get("/__ping__", function(req) "pong") |>
         dr_ws("/ws",
               on_message = function(conn, msg, binary) dr_ws_send(conn, msg),
               on_close   = function(conn, code, clean) {
@@ -284,16 +236,10 @@ test_that("dr_stop() with a live WS connection tears down cleanly", {
   # Owning-model check: the session state lives in our g_wsSessions map,
   # not in the (soon-dead) Drogon connection, so stopping the server with
   # a connection still open must not touch a dangling loop/connection.
-  port   <- free_port()
-  script <- testthat::test_path("ws-teardown-script.R")
-  proc   <- processx::process$new(
-    command = file.path(R.home("bin"), "Rscript"),
-    args    = c("--vanilla", script, as.character(port)),
-    stdout  = "|", stderr = "|")
-  on.exit({ if (proc$is_alive()) tryCatch(proc$kill(), error = function(e) NULL) },
-          add = TRUE)
+  proc <- spawn_script("ws-teardown-script.R", as.character)
+  on.exit(stop_server(proc), add = TRUE)
 
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   h <- ws_open(port, "/ws")
   h$ws$send("wake")             # make the server-side session live
@@ -322,7 +268,6 @@ test_that("concurrent connections keep independent per-connection state", {
   # sessions leaked into each other the counts would interleave.
   setup <- function(app) {
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_ws("/ws",
             on_connect = function(conn) {
               # stash a per-connection counter keyed by the conn handle's id
@@ -360,7 +305,6 @@ test_that("WebSocket controls, fragments and close handshake stay separate", {
     record <- event_log_writer(events)
     function(app) {
       app |>
-        dr_get("/__ping__", function(req) "pong") |>
         dr_ws("/ws",
           on_message = function(conn, msg, binary) {
             record("data")

@@ -3,8 +3,6 @@
 # the transport-side safety nets an LLM scheduler layers on this ABI.
 #
 # Heavy: builds the backend, spawns a real server, uses a real WS client.
-# Reuses the cpp WS spawn helpers defined in test-ws-cpp.R (same file
-# dir, both sourced), and the ws_open* / ws_pump helpers in helper-ws.R.
 
 test_that("dr_ws_cpp max_conns: the over-capacity connection is refused 1013", {
   skip_on_os("windows")
@@ -13,14 +11,13 @@ test_that("dr_ws_cpp max_conns: the over-capacity connection is refused 1013", {
   skip_if_not_installed("websocket")
   libdir <- ensure_cpp_backend()
 
-  port <- free_port()
-  proc <- spawn_ws_cpp_server(
+  proc <- spawn_cpp_server(
     list(list(kind = "ws", method = "GET", path = "/ws/cap",
               package = "drogonRtestbackend", callable = "ws_echo",
               max_conns = 2)),
-    port, libdir)
-  on.exit(stop_ws_cpp_server(proc), add = TRUE)
-  wait_ready_post(port)
+    libdir)
+  on.exit(stop_server(proc), add = TRUE)
+  port <- attr(proc, "port")
 
   # Fill the two slots. Each greets on connect, proving it's live.
   h1 <- ws_open(port, "/ws/cap")
@@ -54,17 +51,16 @@ test_that("dr_ws_cpp idle_timeout: a silent connection is reaped", {
   skip_if_not_installed("websocket")
   libdir <- ensure_cpp_backend()
 
-  port <- free_port()
   # ws_echo greets once on connect, then stays silent unless the client
   # sends. With no client frames, no further send() happens, so the idle
   # clock (0.5s) expires and the reaper closes the connection.
-  proc <- spawn_ws_cpp_server(
+  proc <- spawn_cpp_server(
     list(list(kind = "ws", method = "GET", path = "/ws/idle",
               package = "drogonRtestbackend", callable = "ws_echo",
               idle_timeout = 0.5)),
-    port, libdir)
-  on.exit(stop_ws_cpp_server(proc), add = TRUE)
-  wait_ready_post(port)
+    libdir)
+  on.exit(stop_server(proc), add = TRUE)
+  port <- attr(proc, "port")
 
   h <- ws_open(port, "/ws/idle")
   expect_true(ws_wait_messages(h, 1L))   # connect greeting
@@ -81,17 +77,16 @@ test_that("dr_ws_cpp max_lifetime: reaped despite steady activity", {
   skip_if_not_installed("websocket")
   libdir <- ensure_cpp_backend()
 
-  port <- free_port()
   # Long idle window (never trips) but a hard 1s lifetime ceiling. The
   # client keeps the connection busy (echoes reset the idle clock), so a
   # close proves the lifetime cap is independent of activity.
-  proc <- spawn_ws_cpp_server(
+  proc <- spawn_cpp_server(
     list(list(kind = "ws", method = "GET", path = "/ws/life",
               package = "drogonRtestbackend", callable = "ws_echo",
               idle_timeout = 30, max_lifetime = 1)),
-    port, libdir)
-  on.exit(stop_ws_cpp_server(proc), add = TRUE)
-  wait_ready_post(port)
+    libdir)
+  on.exit(stop_server(proc), add = TRUE)
+  port <- attr(proc, "port")
 
   h <- ws_open(port, "/ws/life")
   expect_true(ws_wait_messages(h, 1L))

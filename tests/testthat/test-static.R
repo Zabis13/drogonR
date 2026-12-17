@@ -2,47 +2,6 @@
 # C++ I/O thread (R never sees the request), so this needs a real
 # Drogon listener — heavy test, gated behind NOT_CRAN in tests/testthat.R.
 
-free_port <- function() sample(20000:65000, 1)
-
-wait_ready <- function(port, path = "/__ping__", timeout = 10) {
-  Sys.sleep(0.5)
-  deadline <- Sys.time() + timeout
-  url <- sprintf("http://127.0.0.1:%d%s", port, path)
-  repeat {
-    ok <- tryCatch({
-      httr2::request(url) |>
-        httr2::req_timeout(1) |>
-        httr2::req_error(is_error = function(resp) FALSE) |>
-        httr2::req_perform()
-      TRUE
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("server did not become reachable on :%d within %ds",
-                   port, timeout))
-    }
-    Sys.sleep(0.1)
-  }
-}
-
-spawn_server <- function(setup, port) {
-  script <- testthat::test_path("server-script.R")
-  rds    <- tempfile("drogonR-test-static-", fileext = ".rds")
-  saveRDS(list(setup = setup, port = port), rds)
-  proc <- processx::process$new(
-    command = file.path(R.home("bin"), "Rscript"),
-    args    = c("--vanilla", script, rds),
-    stdout  = "|", stderr = "|")
-  attr(proc, "rds") <- rds
-  proc
-}
-
-stop_server <- function(proc) {
-  rds <- attr(proc, "rds")
-  if (proc$is_alive()) tryCatch(proc$kill(), error = function(e) NULL)
-  if (!is.null(rds) && file.exists(rds)) unlink(rds, force = TRUE)
-}
-
 GET <- function(port, path) {
   httr2::request(sprintf("http://127.0.0.1:%d%s", port, path)) |>
     httr2::req_error(is_error = function(resp) FALSE) |>
@@ -65,7 +24,6 @@ make_setup <- function() {
     writeLines("DO NOT LEAK",                file.path(tempdir(), "secret.txt"))
 
     app |>
-      dr_get("/__ping__", function(req) "pong") |>
       dr_get("/api", function(req) "from R") |>
       dr_static("/assets", asset_dir)
   }
@@ -94,10 +52,9 @@ test_that("dr_static serves a file from the mounted directory", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
-  proc <- spawn_server(make_setup(), port)
+  proc <- spawn_server(make_setup())
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   r <- GET(port, "/assets/hello.txt")
   expect_equal(httr2::resp_status(r), 200L)
@@ -108,10 +65,9 @@ test_that("dr_static auto-detects Content-Type from extension", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
-  proc <- spawn_server(make_setup(), port)
+  proc <- spawn_server(make_setup())
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   r <- GET(port, "/assets/site.css")
   expect_equal(httr2::resp_status(r), 200L)
@@ -122,10 +78,9 @@ test_that("dr_static serves nested paths under the mount", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
-  proc <- spawn_server(make_setup(), port)
+  proc <- spawn_server(make_setup())
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   r <- GET(port, "/assets/sub/nested.txt")
   expect_equal(httr2::resp_status(r), 200L)
@@ -136,10 +91,9 @@ test_that("dr_static returns 404 for files that don't exist", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
-  proc <- spawn_server(make_setup(), port)
+  proc <- spawn_server(make_setup())
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   r <- GET(port, "/assets/missing.txt")
   expect_equal(httr2::resp_status(r), 404L)
@@ -149,10 +103,9 @@ test_that("dr_static rejects path traversal with 403", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
-  proc <- spawn_server(make_setup(), port)
+  proc <- spawn_server(make_setup())
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   # Drogon's request parser usually rejects /../ in the path itself
   # before our handler runs (HTTP 400). The traversal check matters
@@ -169,10 +122,9 @@ test_that("dynamic routes coexist with static mounts", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
 
-  port <- free_port()
-  proc <- spawn_server(make_setup(), port)
+  proc <- spawn_server(make_setup())
   on.exit(stop_server(proc), add = TRUE)
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   r1 <- GET(port, "/api")
   expect_equal(httr2::resp_status(r1), 200L)

@@ -6,6 +6,8 @@
 #
 # rds payload: list(port = int,
 #                   routes = list(list(method, path, package, callable), ...))
+source(Sys.getenv("DROGONR_TEST_HELPER"))
+mark <- child_startup()
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) != 1L) {
   writeLines("server-script-cpp: expected 1 argument (rds_path)",
@@ -13,8 +15,10 @@ if (length(args) != 1L) {
   quit(status = 2L, save = "no", runLast = FALSE)
 }
 cfg <- readRDS(args[[1L]])
+mark("Configuration read")
 
 suppressPackageStartupMessages(library(drogonR))
+mark("drogonR loaded")
 
 app <- dr_app()
 add_one <- function(method, path, package, callable, kind = "unary",
@@ -49,6 +53,9 @@ for (r in cfg$routes) {
 }
 
 cpp_workers <- if (is.null(cfg$cpp_workers)) 4L else as.integer(cfg$cpp_workers)
+install_test_ready(app, mark)
+mark("Native routes configured")
 dr_serve(app, port = as.integer(cfg$port), threads = 1L,
          cpp_workers = cpp_workers)
+mark("dr_serve returned")
 repeat later::run_now(timeoutSecs = 3600)

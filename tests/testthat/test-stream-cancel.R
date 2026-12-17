@@ -2,49 +2,6 @@
 # call with cancelled = TRUE, and the dispatcher tears the session
 # down. Heavy: real server in a child Rscript, raw socket client.
 
-free_port <- function() sample(20000:65000, 1)
-
-wait_ready <- function(port, path = "/__ping__", timeout = 10) {
-  Sys.sleep(0.5)
-  deadline <- Sys.time() + timeout
-  url <- sprintf("http://127.0.0.1:%d%s", port, path)
-  repeat {
-    ok <- tryCatch({
-      r <- httr2::request(url) |>
-        httr2::req_timeout(1) |>
-        httr2::req_error(is_error = function(resp) FALSE) |>
-        httr2::req_perform()
-      !is.null(r)
-    }, error = function(e) FALSE)
-    if (isTRUE(ok)) return(invisible(TRUE))
-    if (Sys.time() > deadline) {
-      stop(sprintf("server did not become reachable on :%d within %ds",
-                   port, timeout))
-    }
-    Sys.sleep(0.1)
-  }
-}
-
-spawn_server <- function(setup, port) {
-  script <- testthat::test_path("server-script.R")
-  rds    <- tempfile("drogonR-test-", fileext = ".rds")
-  saveRDS(list(setup = setup, port = port), rds)
-  proc <- processx::process$new(
-    command = file.path(R.home("bin"), "Rscript"),
-    args    = c("--vanilla", script, rds),
-    stdout  = "|", stderr = "|")
-  attr(proc, "rds") <- rds
-  proc
-}
-
-stop_server <- function(proc) {
-  rds <- attr(proc, "rds")
-  if (proc$is_alive()) {
-    tryCatch(proc$kill(), error = function(e) NULL)
-  }
-  if (!is.null(rds) && file.exists(rds)) unlink(rds, force = TRUE)
-}
-
 test_that("stream generator sees cancelled = TRUE after client disconnect", {
   skip_on_os("windows")
   skip_if_not_installed("httr2")
@@ -53,13 +10,10 @@ test_that("stream generator sees cancelled = TRUE after client disconnect", {
   log_path <- tempfile("drogonR-stream-cancel-", fileext = ".log")
   on.exit(if (file.exists(log_path)) unlink(log_path), add = TRUE)
 
-  port <- free_port()
-
   setup <- local({
     record <- event_log_writer(log_path)
     function(app) {
       app |>
-        dr_get("/__ping__", function(req) "pong") |>
         dr_get("/sse", function(req) {
           dr_stream(
             state = list(i = 0L),
@@ -78,7 +32,7 @@ test_that("stream generator sees cancelled = TRUE after client disconnect", {
   })
 
   failed <- new.env(parent = emptyenv()); failed$any <- FALSE
-  proc <- spawn_server(setup, port)
+  proc <- spawn_server(setup)
   on.exit({
     if (failed$any) {
       out <- tryCatch(proc$read_output(), error = function(e) "")
@@ -89,7 +43,7 @@ test_that("stream generator sees cancelled = TRUE after client disconnect", {
     stop_server(proc)
   }, add = TRUE)
 
-  wait_ready(port, "/__ping__")
+  port <- attr(proc, "port")
 
   # Raw socket: send a minimal HTTP/1.1 GET, read just enough to know
   # at least two SSE frames have arrived, then close abruptly. Using

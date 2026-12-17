@@ -8,12 +8,14 @@
 #include <drogon/drogon.h>
 #include <drogon/HttpAppFramework.h>
 #include <drogon/RateLimiter.h>
+#include <drogon/utils/Utilities.h>
 #include <trantor/utils/ConcurrentTaskQueue.h>
 
 #include "r_bridge.h"
 #include "socket_compat.h"
 #include "../inst/include/drogonR.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -205,53 +207,41 @@ static std::string escapeRegex(const std::string &s) {
     return out;
 }
 
-// Resolve a relative path against `dir` and reject any request that
-// would escape `dir` after lexical normalisation. We do NOT touch the
-// filesystem here — std::filesystem::weakly_canonical would, and that
-// turns missing files into 404 below instead of an unconditional 403.
-// The check is purely lexical: join, normalize, then verify the
-// normalized result still starts with the canonical mount dir + '/'.
-//
-// Drogon already URL-decodes routing parameters, so a request like
-// %2e%2e/secret arrives as "../secret" here. We also reject absolute
-// paths and embedded NULs defensively.
-static bool resolveSafely(const std::string &dir,
+// Drogon has already URL-decoded the path. Compare whole components so
+// both Windows separators work and a sibling with a shared name prefix
+// cannot match the mount. This check is lexical and does not follow links.
+static bool resolveSafely(const std::filesystem::path &root,
                           const std::string &rel,
                           std::string &out) {
-    if (rel.find('\0') != std::string::npos) return false;
-    namespace fs = std::filesystem;
-    fs::path rel_p(rel);
-    if (rel_p.is_absolute()) return false;
-    fs::path joined = fs::path(dir) / rel_p;
-    fs::path normalized = joined.lexically_normal();
-    std::string norm_str = normalized.string();
-    std::string dir_str  = fs::path(dir).lexically_normal().string();
-    // Strip any trailing slash from dir for a clean prefix compare.
-    while (!dir_str.empty() && dir_str.back() == '/') dir_str.pop_back();
-    if (norm_str.size() <= dir_str.size() ||
-        norm_str.compare(0, dir_str.size(), dir_str) != 0 ||
-        norm_str[dir_str.size()] != '/') {
-        return false;
-    }
-    out = std::move(norm_str);
+    if (rel.empty() || rel.find('\0') != std::string::npos) return false;
+    const std::filesystem::path request(drogon::utils::toNativePath(rel));
+    // Reject drive-relative and root-relative Windows paths as well.
+    if (request.has_root_path()) return false;
+    const auto target = (root / request).lexically_normal();
+    const auto match = std::mismatch(root.begin(), root.end(),
+                                     target.begin(), target.end());
+    if (match.first != root.end() || match.second == target.end() ||
+        match.second->empty()) return false;
+    out = drogon::utils::fromNativePath(target.native());
     return true;
 }
 
-// Mount a directory of static files at `mount`. Drogon's
-// Serve the full file after checking the path. newFileResponse handles
-// MIME detection and missing files.
+// newFileResponse handles MIME detection and missing files.
 static void installStaticMount(const StaticMount &sm) {
     std::string regex = "^" + escapeRegex(sm.mount) + "/(.*)$";
-    std::string dir   = sm.dir;
+    auto root = std::filesystem::path(drogon::utils::toNativePath(sm.dir))
+                    .lexically_normal();
+    // Ignore a trailing empty component, preserving filesystem roots.
+    if (root.has_relative_path() && !root.has_filename()) root = root.parent_path();
     drogon::app().registerHandlerViaRegex(
         regex,
-        [dir](const drogon::HttpRequestPtr &req,
+        [root](const drogon::HttpRequestPtr &req,
               std::function<void(const drogon::HttpResponsePtr &)> &&cb)
         {
             const auto &params = req->getRoutingParameters();
             std::string rel = params.empty() ? std::string() : params[0];
             std::string full;
-            if (!resolveSafely(dir, rel, full)) {
+            if (!resolveSafely(root, rel, full)) {
                 auto resp = drogon::HttpResponse::newHttpResponse();
                 resp->setStatusCode(drogon::k403Forbidden);
                 resp->setContentTypeCode(drogon::CT_TEXT_PLAIN);

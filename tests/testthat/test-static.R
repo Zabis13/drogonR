@@ -4,6 +4,7 @@
 
 GET <- function(port, path) {
   httr2::request(sprintf("http://127.0.0.1:%d%s", port, path)) |>
+    httr2::req_options(path_as_is = TRUE) |>
     httr2::req_error(is_error = function(resp) FALSE) |>
     httr2::req_perform()
 }
@@ -22,6 +23,9 @@ make_setup <- function() {
     # A "secret" file outside the mount so traversal tests have a real
     # target the rejection must protect.
     writeLines("DO NOT LEAK",                file.path(tempdir(), "secret.txt"))
+    sibling <- paste0(asset_dir, "-other")
+    dir.create(sibling, showWarnings = FALSE)
+    writeLines("DO NOT LEAK", file.path(sibling, "secret.txt"))
 
     app |>
       dr_get("/api", function(req) "from R") |>
@@ -49,7 +53,6 @@ test_that("dr_static stores mounts on the app and strips trailing slash", {
 })
 
 test_that("dr_static serves a file from the mounted directory", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
 
   proc <- spawn_server(make_setup())
@@ -62,7 +65,6 @@ test_that("dr_static serves a file from the mounted directory", {
 })
 
 test_that("dr_static auto-detects Content-Type from extension", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
 
   proc <- spawn_server(make_setup())
@@ -75,7 +77,6 @@ test_that("dr_static auto-detects Content-Type from extension", {
 })
 
 test_that("dr_static serves nested paths under the mount", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
 
   proc <- spawn_server(make_setup())
@@ -88,7 +89,6 @@ test_that("dr_static serves nested paths under the mount", {
 })
 
 test_that("dr_static returns 404 for files that don't exist", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
 
   proc <- spawn_server(make_setup())
@@ -100,26 +100,32 @@ test_that("dr_static returns 404 for files that don't exist", {
 })
 
 test_that("dr_static rejects path traversal with 403", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
 
   proc <- spawn_server(make_setup())
   on.exit(stop_server(proc), add = TRUE)
   port <- attr(proc, "port")
 
-  # Drogon's request parser usually rejects /../ in the path itself
-  # before our handler runs (HTTP 400). The traversal check matters
-  # for percent-encoded variants and for relative segments that slip
-  # past parsing — try a URL-encoded one.
-  r <- GET(port, "/assets/%2e%2e/secret.txt")
-  expect_true(httr2::resp_status(r) %in% c(400L, 403L, 404L))
-  if (httr2::resp_status(r) == 200L) {
-    fail("path traversal succeeded — secret.txt was served")
+  # Check the same mount can serve a nested file before testing denials.
+  ok <- GET(port, "/assets/sub/nested.txt")
+  expect_equal(httr2::resp_status(ok), 200L)
+  expect_match(httr2::resp_body_string(ok), "nested")
+
+  paths <- c("%2e%2e/secret.txt", "%2e%2e/drogonR-static-assets-other/secret.txt")
+  if (.Platform$OS.type == "windows") {
+    # Drogon decodes %5C to a backslash before resolving the file.
+    paths <- c(paths, "..%5Csecret.txt", "sub%5C../..%5Csecret.txt",
+               "sub/..%5C..%5CdrogonR-static-assets-other/secret.txt")
+  }
+  for (path in paths) {
+    r <- GET(port, paste0("/assets/", path))
+    expect_equal(httr2::resp_status(r), 403L, info = path)
+    expect_false(grepl("DO NOT LEAK", httr2::resp_body_string(r), fixed = TRUE),
+                 info = path)
   }
 })
 
 test_that("dynamic routes coexist with static mounts", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
 
   proc <- spawn_server(make_setup())

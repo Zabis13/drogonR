@@ -36,7 +36,7 @@ The `app`, invisibly.
 Bind a path to a handler implemented in another R package's C / C++
 code, looked up via [base::getNativeSymbolInfo()]-style
 `R_RegisterCCallable` / `R_GetCCallable`. The handler runs on
-Drogon's worker thread pool — **never** on the R main thread — so
+the native HTTP pool configured by `cpp_workers`, so
 its hot path bypasses the R dispatcher entirely. Use this for
 inference-bound APIs (embeddings, classifiers, GGML/llama.cpp
 wrappers) where SEXP allocation and `R_tryEval` per request would

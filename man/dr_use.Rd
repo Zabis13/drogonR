@@ -20,7 +20,8 @@ runs in registration order before the matched route handler. Each
 middleware receives `(req, nxt)`: call `nxt()` to pass control to the
 next link (its return value is the downstream response, which you may
 return as-is or modify), or return a response of your own to short-
-circuit the chain. Throwing an error has the same effect as the route
+circuit the chain. A streaming response passes through as a
+`drogon_stream` object. Throwing an error has the same effect as the route
 handler throwing — the chain stops and a 500 is returned.
 }
 \examples{

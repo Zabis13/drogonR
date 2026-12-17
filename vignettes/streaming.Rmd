@@ -76,7 +76,8 @@ app <- dr_app() |>
       content_type = "text/plain")
   })
 
-dr_serve(app, port = 8080L)
+dr_serve(app, host = "127.0.0.1", port = 8080L)
+if (!interactive()) repeat later::run_now(timeoutSecs = 3600)
 ```
 
 `next_chunk()` always returns `list(chunk = , state = , done = )`.
@@ -85,8 +86,7 @@ or use one of the helpers built on top.
 
 ## `dr_stream_sse()` — Server-Sent Events
 
-90% of streaming endpoints just emit `data:` frames. `dr_stream_sse()`
-takes care of:
+Run this example in a fresh R session. The SSE wrapper supplies
 
 * SSE framing (`data: <line>\n\n`, with multi-line `data` automatically
   split per the spec),
@@ -95,26 +95,34 @@ takes care of:
   proxies don't buffer).
 
 ```r
+library(drogonR)
 app <- dr_app() |>
   dr_get("/sse", function(req) {
     dr_stream_sse(
+      min_interval = 0.2,
       state = list(i = 0L, n = 5L),
       generator = function(state, cancelled) {
-        if (cancelled || state$i >= state$n) {
+        if (cancelled) {
           return(list(data = "", state = state, done = TRUE))
         }
         state$i <- state$i + 1L
         list(
           data  = sprintf("tick %d", state$i),
           state = state,
-          done  = FALSE)
+          done  = state$i >= state$n)
       })
   })
 
-dr_serve(app, port = 8080L)
+dr_serve(app, host = "127.0.0.1", port = 8080L)
+if (!interactive()) repeat later::run_now(timeoutSecs = 3600)
 ```
 
-Test it:
+Both helpers accept `min_interval` in seconds (default 0). This sets
+a minimum scheduling delay for each callback, including the first.
+The last tick sets `done = TRUE` together with its payload. Returning
+an additional `data = ""` would send an extra empty event.
+
+Test the endpoint from another terminal.
 
 ```sh
 curl -N http://127.0.0.1:8080/sse
@@ -161,12 +169,11 @@ generator <- function(state, cancelled) {
 }
 ```
 
-The notification arrives as soon as Drogon's I/O thread sees the
-TCP close (epoll on Linux, kqueue on BSD/macOS), not on the next
-attempted send — drogonR carries a small Drogon patch
-(`setUserCloseCallback`) that wires this up. Without it, small SSE
-chunks would keep ticking long after the kernel had silently
-absorbed the writes for a closed connection.
+The I/O thread records disconnects through `setUserCloseCallback`.
+R sees cancellation on the next scheduled callback. If the client
+leaves while the handler prepares the response, the **first** callback
+can already have `cancelled = TRUE`. Check this before doing any work.
+Release resources on normal completion and on errors as well.
 
 ## Errors inside `next_chunk()`
 
@@ -204,7 +211,13 @@ app <- dr_app() |>
 
 The backend implements `drogonr_stream_handler_t` from
 `<drogonR.h>` (shipped under `inst/include/`) and pushes chunks via
-`dr_send_chunk()` / `dr_close_chunk()` on a drogonR worker thread.
+the supplied `send(session, data, length)` callback. Check
+`is_cancelled(session)` between chunks and stop on a negative send
+result. Call `close(session)` when finished. The bridge also closes
+the stream when the handler returns. `dr_post_cpp_stream()` accepts
+the same registration arguments for POST. Each active handler holds
+one `cpp_workers` thread. Set `content_type` when registering the
+route. Headers are already set when the native callback runs.
 R-side middleware and the [dr_on_error()] hook do **not** apply —
 the request never enters R. See `?dr_routes_cpp_stream`.
 

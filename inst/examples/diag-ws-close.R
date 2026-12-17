@@ -15,6 +15,7 @@ for (pkg in c("drogonR", "httr2", "processx", "later", "websocket")) {
   cat(pkg, as.character(packageVersion(pkg)), "\n")
 }
 source("tests/testthat/helper-ws.R")
+source("tests/testthat/helper-event-log.R")
 server <- normalizePath("tests/testthat/server-script.R", mustWork = TRUE)
 os <- Sys.info()[["sysname"]]
 poller <- switch(os, Darwin = "kqueue", Linux = "epoll", "unknown")
@@ -161,7 +162,7 @@ probe <- function(i, mode) {
     outcome <- sub(".* outcome=", "", reply)
     code <- sub(".* code=([^ ]+).*", "\\1", reply)
   }
-  marked <- function() file.exists(marker) && length(readLines(marker, warn = FALSE)) >= 1L
+  marked <- function() any(read_event_log(marker)$lines == "closed")
   ok <- ws_pump_until(marked, timeout = max(0, start + 5 - as.numeric(Sys.time())))
   note(sprintf("marker=%s elapsed=%.6fs alive=%s", ok, as.numeric(Sys.time()) - start,
                proc$is_alive()))
@@ -181,8 +182,8 @@ probe <- function(i, mode) {
   }
   # Leave a short observation window for duplicate callbacks and TCP teardown.
   Sys.sleep(if (native) 0.2 else 0.05)
-  count <- if (file.exists(marker)) length(readLines(marker, warn = FALSE)) else 0L
-  hooks <- readLines(err, warn = FALSE)
+  count <- sum(read_event_log(marker)$lines == "closed")
+  hooks <- read_event_log(err)$lines
   extra <- sum(grepl(" on_message ", hooks)) - (if (mode == "frames") 2L else 1L)
   details <- grep("on_close entered", hooks, value = TRUE)
   peer_status <- if (length(details)) sub(".*entered ", "", details[1L]) else "missing"

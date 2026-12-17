@@ -1,3 +1,14 @@
+# drogonR 0.2.0
+
+* `dr_serve()` and `pr_run()` support binding to a specific IPv4 or
+  IPv6 address via `host`. Use `localhost` for `127.0.0.1`.
+* HTTP request objects expose three timing attributes in Unix seconds:
+  `accepted_at`, `request_start` and `enqueued_at`.
+* `dr_ws()` close handlers can now accept `code` and `clean` to inspect
+  the WebSocket close status and whether the connection closed cleanly.
+* Multi-process workers support WebSocket routes, native C++ streaming,
+  per-worker request limits and per-connection bandwidth shaping.
+
 # drogonR 0.1.9
 
 * `dr_serve(bandwidth =, bandwidth_burst =)` — per-connection egress

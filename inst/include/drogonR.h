@@ -11,7 +11,7 @@
  *  (ggmlR, llamaR, whisperR, embedding/classifier packages) and who
  *  want to serve HTTP responses without round-tripping through the R
  *  main thread on every request. drogonR invokes registered handlers
- *  on Drogon's worker thread pool (via drogon::async_run), NOT on
+ *  on the native HTTP pool (cpp_workers), NOT on
  *  the R main thread — so handlers MUST NOT touch any SEXP / call
  *  any R API. Configuration (loading models, reading args) belongs
  *  in your package's R-side init, before dr_serve() is called.
@@ -27,8 +27,8 @@
  *        `headers[2*i+1]`   (name / value flat pairs, count =
  *                            headers_n; both NUL-terminated)
  *
- *  Backend allocates (handler must malloc, drogonR free()s after
- *  sending the response):
+ *  Backend allocates with malloc. drogonR calls free after copying
+ *  the outputs or handling an error.
  *      * `*out_body`         — response body bytes (may be 0-len if
  *                              `*out_len` is 0; pass NULL in that
  *                              case)
@@ -130,9 +130,8 @@ typedef int (*drogonr_is_cancelled_fn)(
  * drogonr_unary_handler_t — drogonR owns them and they are valid
  * for the duration of the call.
  *
- * Backend may set `*out_content_type` to a malloc()-ed MIME string;
- * drogonR free()s it after sending the response headers. NULL means
- * use the default ("text/event-stream").
+ * Leave `*out_content_type` NULL. The route determines the MIME type
+ * before the handler runs. The bridge frees any supplied value.
  *
  * Return value: 0 on success, non-zero if the backend gave up
  * (logged for observability). drogonR closes the stream either
@@ -155,7 +154,7 @@ typedef int (*drogonr_stream_handler_t)(
  * WebSocket handler ABI (full-duplex, R-bypass)
  *
  * For backends that own a long-lived, bidirectional connection and
- * want to handle every frame in C/C++ — e.g. an LLM that streams
+ * want to handle complete data messages in C/C++ — e.g. an LLM that streams
  * tokens back over a socket without a round-trip through R per
  * token. Registered from R via dr_ws_cpp(app, path, package,
  * callable).
@@ -205,7 +204,7 @@ typedef struct drogonr_ws_session drogonr_ws_session_t;
 /* Which lifecycle event the handler is being called for. */
 typedef enum {
     DROGONR_WS_CONNECT = 0,   /* new connection; msg is NULL, len 0   */
-    DROGONR_WS_MESSAGE = 1,   /* a frame arrived; msg/len/binary set  */
+    DROGONR_WS_MESSAGE = 1,   /* complete data message, msg/len/binary set */
     DROGONR_WS_CLOSE   = 2     /* connection closed; msg is NULL, len 0 */
 } drogonr_ws_event_t;
 
@@ -237,7 +236,7 @@ typedef int (*drogonr_ws_is_connected_fn)(
 
 /* WebSocket handler.
  *
- * Called once per event. `msg`/`len` are the frame payload for
+ * Called once per event. `msg`/`len` are the assembled message payload for
  * DROGONR_WS_MESSAGE (NULL / 0 otherwise); `binary` is non-zero for
  * a binary frame. `msg` is owned by drogonR and valid only for the
  * duration of the call — copy it if you need it later.

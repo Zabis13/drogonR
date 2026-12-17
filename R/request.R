@@ -5,7 +5,11 @@
   req$body    <- req_list$body
   req$headers <- req_list$headers %||% character()
   req$query   <- req_list$query   %||% character()
-  req$params  <- list()
+  req$params  <- req_list$params %||% structure(character(), names = character())
+  # Keep server timestamps separate from client-supplied headers.
+  for (name in c("accepted_at", "request_start", "enqueued_at")) {
+    attr(req, name) <- attr(req_list, name, exact = TRUE)
+  }
   class(req) <- "drogon_request"
   req
 }

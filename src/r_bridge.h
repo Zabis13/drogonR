@@ -202,8 +202,9 @@ SEXP drogonR_smoke(void);
 SEXP drogonR_drogon_version(void);
 
 // Server lifecycle
+SEXP drogonR_validate_host(SEXP host_);
 SEXP drogonR_server_start(SEXP port_, SEXP threads_, SEXP upload_path_,
-                          SEXP max_queue_, SEXP cpp_workers_);
+                          SEXP max_queue_, SEXP cpp_workers_, SEXP host_);
 SEXP drogonR_server_stop(void);
 SEXP drogonR_server_running(void);
 SEXP drogonR_reset_fork_state(void);

@@ -11,8 +11,8 @@ dr_ws_connect(url, on_message, on_open = NULL, on_close = NULL)
 `wss://host[:port][/path]`. `wss://` requires a drogonR built with
 OpenSSL.}
 
-\item{on_message}{`function(msg, binary)` called for every frame
-received from the server. `binary` is `TRUE` for binary frames.
+\item{on_message}{`function(msg, binary)` called for each complete
+data message. `binary` is `TRUE` for binary messages.
 Required.}
 
 \item{on_open}{`function()` called once when the connection is

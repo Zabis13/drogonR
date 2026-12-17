@@ -1,0 +1,174 @@
+---
+title: "WebSocket servers and clients"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{WebSocket servers and clients}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(eval = FALSE, comment = "#>")
+```
+
+Use `dr_ws()` to accept connections and `dr_ws_connect()` to open one.
+The two examples below work together. Run the server in one R session
+and the client in another. Both dispatch R callbacks on the main R
+thread, so keep callbacks short.
+
+## Serve an echo endpoint
+
+```r
+library(drogonR)
+
+app <- dr_app() |>
+  dr_ws("/echo",
+    on_connect = function(conn) message("connected"),
+    on_message = function(conn, msg, binary) {
+      if (!binary && identical(msg, "/quit")) {
+        dr_ws_close(conn)
+      } else {
+        dr_ws_send(conn, msg, binary = binary)
+      }
+    },
+    on_close = function(conn, code, clean) {
+      message("closed with code ", code, ", clean = ", clean)
+    })
+
+dr_serve(app, host = "127.0.0.1", port = 8080L)
+if (!interactive()) repeat later::run_now(timeoutSecs = 3600)
+```
+
+The path is exact. The required `on_message` hook receives one complete
+message after Drogon has assembled its fragments. Ping, Pong and Close
+are handled internally. The optional `on_connect` hook can send an
+initial message or add the connection to a room.
+
+The server supplies a `drogon_ws_conn` handle. You can keep it for a
+later send. Sending to a closed connection has no effect. Both R APIs
+use a single character string for the payload. The `binary` flag selects
+the message type. Embedded NUL bytes cannot pass through these R strings
+intact. Use a native handler for arbitrary binary data.
+
+## Connect from R
+
+An outbound client works independently of the HTTP server. Wait for
+`on_open` before sending. The example sends one message, waits for
+the echo and initiates a client close. The deadline bounds the wait
+if the server is unreachable.
+
+```r
+library(drogonR)
+
+echo_once <- function(url, text, timeout = 10) {
+  opened <- closed <- FALSE
+  reply <- NULL
+  close_reason <- NULL
+  client <- dr_ws_connect(url,
+    on_open = function() opened <<- TRUE,
+    on_message = function(msg, binary) reply <<- msg,
+    on_close = function(reason, code) {
+      closed <<- TRUE
+      close_reason <<- reason
+    })
+  on.exit(if (!closed) dr_ws_client_close(client), add = TRUE)
+  deadline <- Sys.time() + timeout
+  wait_for <- function(ready) {
+    while (!ready()) {
+      if (Sys.time() >= deadline) stop("WebSocket timeout")
+      later::run_now(timeoutSecs = 0.05)
+    }
+  }
+  wait_for(function() opened || closed)
+  if (closed) stop(close_reason)
+  if (!dr_ws_client_send(client, text)) stop("Send failed")
+  wait_for(function() !is.null(reply) || closed)
+  if (is.null(reply)) stop(close_reason)
+  dr_ws_client_close(client)
+  wait_for(function() closed)
+  reply
+}
+
+echo_once("ws://127.0.0.1:8080/echo", "hello")
+# [1] "hello"
+dr_ws_shutdown()
+```
+
+`dr_ws_client_send()` returns an invisible logical indicating whether
+the message was queued. `dr_ws_client_close()` closes one client.
+`dr_ws_shutdown()` closes all outbound clients and stops their shared
+background loop. A later connection starts it again.
+
+The client accepts `ws://` and, with OpenSSL, `wss://`. Use a reverse
+proxy to terminate TLS for incoming connections to `dr_serve()`.
+
+## Interpret close events
+
+The server and client report different information.
+
+| Hook | Meaning |
+|---|---|
+| Server `on_close(conn, code, clean)` | Peer status or local protocol error code. A missing status is `NA_integer_`. |
+| Client `on_close(reason, code)` | Reason is `"connect_failed"` or `"closed"`. The code reports a connection result on failure and is currently zero for an established connection that closed. |
+
+On the server, `function(conn)` still works. Add either or both named
+arguments `code` and `clean` as needed. A normal peer close often reports
+1000. An exchange without a status can also be clean.
+
+When the server initiates a close, it waits for the peer's Close reply.
+After exchanging valid Close messages it drains pending writes and
+closes locally without waiting for the peer's TCP FIN. A five-second
+timer bounds the exchange and draining. A timeout, protocol error,
+failed write or disconnect before the exchange completes gives
+`clean = FALSE`. A code of 1000 alone cannot establish a clean close.
+
+## Broadcast to a room
+
+Add this route to the app **before** starting the server. Connect two
+clients to `/chat` to see both receive the same message.
+
+```r
+app <- dr_ws(app, "/chat",
+  on_connect = function(conn) dr_ws_join(conn, "lobby"),
+  on_message = function(conn, msg, binary) {
+    if (!binary && identical(msg, "/leave")) {
+      dr_ws_leave(conn, "lobby")
+    } else if (!binary && identical(msg, "/join")) {
+      dr_ws_join(conn, "lobby")
+    } else {
+      dr_ws_broadcast("lobby", msg, binary = binary)
+    }
+  })
+```
+
+Broadcast includes the sender when it belongs to the room. Joining
+twice is harmless. Closing a connection removes it from every room.
+Rooms belong to a single process. With multiple workers, use a shared
+message service if subscribers on different workers must communicate.
+
+## Native handlers
+
+For a compiled backend, register an exact path with `dr_ws_cpp()`.
+The example assumes an installed package that registers the indicated
+C callable with `R_RegisterCCallable()`.
+
+```r
+app <- dr_app() |>
+  dr_ws_cpp("/generate", "mybackend", "generate",
+            max_conns = 32, idle_timeout = 60, max_lifetime = 600)
+```
+
+The `drogonr_ws_handler_t` declaration is in
+`system.file("include", "drogonR.h", package = "drogonR")`.
+Connect, message and close callbacks run on the connection's I/O
+thread. Avoid R API calls. Copy message bytes before returning if
+work continues elsewhere. Pass the opaque session handle to the
+thread-safe `send`, `close` and `is_connected` callbacks. Move blocking
+work off the I/O thread.
+
+Each guard defaults to zero (disabled). `max_conns` limits live
+connections per route in each worker and rejects excess connections
+with status 1013. `idle_timeout` counts seconds without an outgoing
+message. `max_lifetime` limits total lifetime in seconds.
+
+To finish the example, call `dr_stop()` in the original server session.

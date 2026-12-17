@@ -164,6 +164,57 @@ test_that("dr_stop reaps workers and clears state", {
   }
 })
 
+test_that("workers install WebSocket routes and per-worker rate limits", {
+  skip_on_os("windows")
+  skip_if_not_installed("httr2")
+  port <- free_port()
+  app <- dr_app() |>
+    dr_get("/ready", function(req) "ok") |>
+    dr_get("/limited", function(req) "ok") |>
+    dr_rate_limit(capacity = 1L, window = 60, routes = "/limited") |>
+    dr_ws("/ws", function(conn, msg, binary) dr_ws_send(conn, msg))
+  suppressMessages(dr_serve(app, port, workers = 2L, host = "127.0.0.1",
+                            bandwidth = 1024 * 1024))
+  on.exit(dr_stop(), add = TRUE)
+  wait_ready(port, "/ready")
+  ws_wire_client(port, function(con) {
+    writeBin(ws_packet(1, "echo"), con)
+    ws_read_packet(con, 1, "echo")
+    writeBin(ws_packet(8, ws_status_bytes(1000)), con)
+    ws_read_packet(con, 8, ws_status_bytes(1000))
+  })
+  req <- httr2::request(sprintf("http://127.0.0.1:%d/limited", port)) |>
+    httr2::req_error(is_error = function(resp) FALSE) |>
+    httr2::req_timeout(5)
+  codes <- replicate(3, httr2::resp_status(httr2::req_perform(req)))
+  expect_equal(codes[1], 200)
+  expect_true(429 %in% codes)
+})
+
+test_that("workers restore native streaming and WebSocket handlers", {
+  skip_on_os("windows")
+  skip_if_not_installed("httr2")
+  ensure_cpp_backend()
+  port <- free_port()
+  app <- dr_app() |>
+    dr_get("/ready", function(req) "ok") |>
+    dr_post_cpp_stream("/tick", "drogonRtestbackend", "tick") |>
+    dr_ws_cpp("/ws", "drogonRtestbackend", "ws_echo")
+  suppressMessages(dr_serve(app, port, workers = 2L, host = "localhost"))
+  on.exit(dr_stop(), add = TRUE)
+  wait_ready(port, "/ready")
+  resp <- httr2::request(sprintf("http://127.0.0.1:%d/tick", port)) |>
+    httr2::req_body_raw(charToRaw("2")) |>
+    httr2::req_timeout(5) |>
+    httr2::req_perform()
+  expect_match(httr2::resp_body_string(resp), "data: 2", fixed = TRUE)
+  ws_wire_client(port, function(con) {
+    ws_read_packet(con, 1, "cpp-welcome")
+    writeBin(ws_packet(8, ws_status_bytes(1000)), con)
+    ws_read_packet(con, 8, ws_status_bytes(1000))
+  })
+})
+
 test_that("workers > 1 errors on Windows", {
   skip_if(.Platform$OS.type != "windows",
           "only meaningful on Windows")

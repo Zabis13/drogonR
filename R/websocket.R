@@ -133,6 +133,7 @@ dr_ws_cpp <- function(app, path, package, callable,
     warning("overwriting existing WebSocket route for ", path, call. = FALSE)
   }
   app$ws_routes[[path]] <- list(path = path, cpp_ptr = ptr,
+                                package = package, callable = callable,
                                 max_conns    = as.numeric(max_conns),
                                 idle_timeout = as.numeric(idle_timeout),
                                 max_lifetime = as.numeric(max_lifetime))

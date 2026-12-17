@@ -51,7 +51,7 @@ run_worker <- function(worker_id) {
   }
   logf("D1: about to start Drogon", paste0("W", worker_id))
   .Call("drogonR_server_start", PORT, 1L,
-        normalizePath(tempdir(), mustWork = TRUE), 1024L)
+        normalizePath(tempdir(), mustWork = TRUE), 1024L, 4L, "127.0.0.1")
   logf("D2: Drogon started", paste0("W", worker_id))
 
   logf("E: entering run_now loop", paste0("W", worker_id))

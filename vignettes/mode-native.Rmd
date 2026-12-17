@@ -65,7 +65,27 @@ fields directly and via small accessor helpers.
 | `req$body`    | character(1)    | raw body as text (UTF-8); use `dr_body()` to decode |
 | `req$headers` | named character | Drogon **lowercases** names                   |
 | `req$query`   | named character | URL-decoded                                   |
-| `req$params`  | named list      | path placeholder captures                     |
+| `req$params`  | named character | path placeholder captures                     |
+
+The following attributes contain numeric Unix timestamps in seconds.
+They come from the server and are independent of request headers.
+
+| Attribute | Recorded when |
+|---|---|
+| `accepted_at` | The listener accepts the TCP connection |
+| `request_start` | The connection is accepted for its first request, or parsing begins for a later keep-alive request |
+| `enqueued_at` | The I/O thread is about to enqueue the request for R |
+
+For example, at handler entry you can estimate the delay between enqueue
+and execution. This includes time spent in any preceding middleware.
+
+```r
+queue_delay_ms <- function(req) {
+  t <- attr(req, "enqueued_at", exact = TRUE)
+  if (is.null(t)) return(NA_real_)
+  1000 * (as.numeric(Sys.time()) - t)
+}
+```
 
 Helpers:
 
@@ -74,7 +94,8 @@ Helpers:
 * `dr_query(req)` — full named character vector; or `dr_query(req,
   "page")` to pull one value (`NULL` if absent).
 * `dr_body(req, as = "text" | "json" | "raw")` — `"json"` parses with
-  `jsonlite::fromJSON()`; `"raw"` returns a raw vector.
+  `jsonlite::fromJSON()`. The raw option converts the R string to bytes.
+  Embedded NUL bytes cannot round-trip through this representation.
 
 ---
 
@@ -86,6 +107,7 @@ A handler may return:
 * a **`dr_response()` list** — full control over status, body, headers;
 * one of the response helpers — convenience wrappers around
   `dr_response()`.
+* a `dr_stream()` or `dr_stream_sse()` descriptor for a chunked response.
 
 ```r
 # Plain text — the bare-string shorthand.
@@ -105,20 +127,18 @@ function(req) dr_response(
 #   dr_text(...)      — status / custom text headers
 #   dr_html(...)      — text/html
 #   dr_redirect(loc)  — 302 with a Location header
-#   dr_file(path)     — stream a file with auto content-type
+#   dr_file(path)     — read a whole file into memory and infer its MIME type
 ```
 
-Throwing an R error from a handler is allowed: the bridge catches it
-and returns a 500 with a generic body. To customise that body — log
-the error, render a JSON error envelope, etc. — register an error
-handler:
+An unhandled error produces HTTP 500. The middleware fallback includes
+the condition message. Use `dr_on_error()` to log details locally and
+return a generic response to the caller.
 
 ```r
 app <- dr_app() |>
   dr_on_error(function(req, err) {
-    dr_json(list(error = conditionMessage(err),
-                 path  = req$path),
-            status = 500L)
+    message(req$path, " ", conditionMessage(err))
+    dr_json(list(error = "Internal server error"), status = 500L)
   }) |>
   dr_get("/risky", function(req) stop("nope"))
 ```
@@ -138,13 +158,15 @@ log_requests <- function(req, nxt) {
   t0  <- Sys.time()
   res <- nxt()
   message(sprintf("%s %s -> %s in %s",
-                  req$method, req$path, res$status,
+                  req$method, req$path,
+                  if (inherits(res, "drogon_stream")) "stream" else res$status,
                   format(Sys.time() - t0)))
   res
 }
 
 require_auth <- function(req, nxt) {
-  if (!identical(dr_header(req, "X-Token"), Sys.getenv("APP_TOKEN"))) {
+  token <- Sys.getenv("APP_TOKEN")
+  if (!nzchar(token) || !identical(dr_header(req, "X-Token"), token)) {
     return(dr_response(status = 401L, body = "unauthorized"))
   }
   nxt()
@@ -156,9 +178,11 @@ app <- dr_app() |>
   dr_get("/secret", function(req) "shh")
 ```
 
-`nxt()`'s return is always normalised to a list with `status`, `body`,
-`headers`, so middleware can mutate it (e.g. `res$headers[["X-Tag"]]
-<- "y"; res`) without checking shape.
+For ordinary responses `nxt()` returns a list with `status`, `body`
+and `headers`. Streams retain their `drogon_stream` class, generator
+and state. Middleware runs once per request. R middleware and error
+hooks apply only to HTTP routes handled in R. Static mounts, native
+C++ routes and WebSocket handlers bypass this chain.
 
 ---
 
@@ -166,8 +190,9 @@ app <- dr_app() |>
 
 `dr_static(app, mount, dir)` mounts a directory. Files under it are
 streamed by Drogon directly from a C++ I/O thread — R is never
-invoked, `Range` requests work, content-types are auto-detected, and
-path traversal (`..`, absolute paths) is rejected with 403.
+invoked. The mount serves whole files for GET, accepts HEAD and
+detects the content type automatically. It ignores `Range` headers and
+rejects path traversal with 403.
 
 ```r
 app <- dr_app() |>
@@ -181,27 +206,36 @@ app <- dr_app() |>
 
 ```r
 dr_serve(app,
+         host    = "127.0.0.1",
          port    = 8080L,
          threads = 4L,        # I/O worker threads inside Drogon
-         workers = 1L)        # forked R worker processes; 1 = in-process
+         workers = 1L)        # serve in this R process
 
-# Drive later's loop on the main thread so handlers actually fire.
-repeat later::run_now(timeoutSecs = 3600)
+# In a standalone Rscript, keep dispatching events until stopped.
+if (!interactive()) repeat later::run_now(timeoutSecs = 3600)
 ```
 
-`dr_serve()` returns immediately after Drogon's I/O threads start. The
-`later::run_now()` loop is what dispatches queued requests onto the
-main R thread; without it, requests pile up and never run. To stop
-from another R session: `dr_stop()`.
+`dr_serve()` returns immediately. Interactive R processes events at the
+prompt. In a script, keep the event loop running as shown above.
+Interrupt the loop if necessary and call `dr_stop()` in the session
+that started the server. The default host `0.0.0.0` listens on all IPv4
+interfaces. Use `localhost`, `127.0.0.1` or `::1` for local access.
 
 A few rules:
 
-* **One server per R session.** `dr_serve()` after `dr_stop()` errors;
-  Drogon's event loop can't be restarted in the same process.
-* **`workers > 1`** spawns forked R worker processes that share the
-  listening socket via `SO_REUSEPORT`. The supervising R session
-  becomes a watchdog; you still poll `later::run_now()` on workers.
-* **`dr_status()` / `dr_running()`** report current state.
+* An in-process Drogon event loop can start only once per R session.
+* On Linux and macOS, `workers > 1` launches fresh Rscript processes
+  with `processx`. Each binds its own listener using `SO_REUSEPORT` and
+  drives its own event loop. Initialize per-process dependencies in
+  `on_worker_start`. Objects in the parent's global environment are
+  unavailable in a fresh worker unless explicitly loaded there.
+* Keep the supervisor alive. `dr_status()` reports worker PIDs and
+  liveness. There is no automatic restart. `dr_running()` reports only
+  the local listener, so it returns `FALSE` in the supervisor.
+* `max_queue` bounds pending R requests per worker (default 1024).
+  A full queue returns HTTP 503. `cpp_workers` controls the native
+  HTTP pool (default 4). `bandwidth` limits bytes per second per
+  connection. Its default of zero disables the limit.
 
 ---
 

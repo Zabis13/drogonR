@@ -73,7 +73,7 @@ job <- parallel::mcparallel({
   }
   logf("D1: routes registered, calling drogonR_server_start", "C")
   .Call("drogonR_server_start", PORT, 1L,
-        normalizePath(tempdir(), mustWork = TRUE), 1024L)
+        normalizePath(tempdir(), mustWork = TRUE), 1024L, 4L, "127.0.0.1")
   logf("D2: drogonR_server_start returned", "C")
 
   # E: drive later's loop. Short timeout on purpose so we get

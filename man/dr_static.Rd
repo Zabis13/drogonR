@@ -21,7 +21,7 @@ The `app`, invisibly.
 \description{
 Serve every file under `dir` at URLs starting with `mount`. The
 files are streamed by Drogon directly from a C++ I/O thread (R is
-never invoked), so this path supports `Range` requests and
+never invoked). The mount serves complete files and
 auto-detects `Content-Type`. Both `GET` and `HEAD` are accepted;
 missing files return 404, attempted path traversal returns 403.
 }

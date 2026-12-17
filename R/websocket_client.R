@@ -15,8 +15,8 @@
 #' @param url WebSocket URL, `ws://host[:port][/path]` or
 #'   `wss://host[:port][/path]`. `wss://` requires a drogonR built with
 #'   OpenSSL.
-#' @param on_message `function(msg, binary)` called for every frame
-#'   received from the server. `binary` is `TRUE` for binary frames.
+#' @param on_message `function(msg, binary)` called for each complete
+#'   data message. `binary` is `TRUE` for binary messages.
 #'   Required.
 #' @param on_open `function()` called once when the connection is
 #'   established. Optional.

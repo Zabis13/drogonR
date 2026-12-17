@@ -31,7 +31,7 @@ For the request shape and overall picture see
 The header lives in drogonR's installed include directory:
 
 ```
-$(R_HOME_DIR)/library/drogonR/include/drogonR.h
+system.file("include", "drogonR.h", package = "drogonR")
 ```
 
 A package using it adds drogonR to `LinkingTo:` so R's build machinery
@@ -58,7 +58,7 @@ typedef int (*drogonr_unary_handler_t)(
     char              **out_content_type);
 ```
 
-* `body` / `body_len` — request body bytes; not NUL-terminated.
+* `body` / `body_len` — request bytes. Use the length for binary bodies.
 * `query` — raw query string (everything after `?`), or `NULL`.
 * `path_params[i]` — captured route parameters in the order they
   appear in the path pattern (`"/items/:id/sub/:slug"` gives
@@ -72,8 +72,9 @@ the call and must not be retained.
 
 The handler writes:
 
-* `*out_body` — `malloc()`'d response body (drogonR `free()`s it after
-  sending). `NULL` is allowed if `*out_len == 0`.
+* `*out_body` — response bytes allocated with `malloc()`. The bridge
+  copies the data and calls `free()` before handing the response to
+  Drogon. `NULL` is allowed if `*out_len == 0`.
 * `*out_len` — number of bytes in `*out_body`.
 * `*out_status` — HTTP status code.
 * `*out_content_type` — optional `malloc()`'d MIME string. If left at
@@ -89,7 +90,7 @@ the handler allocated them before bailing out).
 
 This is the test backend drogonR uses internally
 (`inst/test-backend/drogonRtestbackend/src/backend.c`), trimmed to the
-two routes the bench uses.
+JSON ping and body echo routes.
 
 ```c
 #include <drogonR.h>
@@ -157,7 +158,8 @@ app <- dr_app() |>
   dr_get_cpp ("/ping",  package = "yourPackage", callable = "ping") |>
   dr_post_cpp("/echo",  package = "yourPackage", callable = "echo")
 
-dr_serve(app, port = 8080L, threads = 4L)
+dr_serve(app, host = "127.0.0.1", port = 8080L, threads = 4L, cpp_workers = 4L)
+if (!interactive()) repeat later::run_now(timeoutSecs = 3600)
 ```
 
 The four registration helpers are `dr_get_cpp`, `dr_post_cpp`,
@@ -168,8 +170,12 @@ callable)`.
 
 ## Threading rule (critical)
 
-Native handlers run on **Drogon's worker thread pool**, not on the R
-main thread. They MUST NOT:
+Native HTTP handlers use a separate pool of `cpp_workers` threads
+(default 4 per R process). The `threads` argument controls I/O.
+`dr_get_cpp_stream()` and `dr_post_cpp_stream()` use the same pool
+and occupy a thread for the duration of the handler. Native WebSocket
+handlers run on the I/O thread. All these handlers must avoid the
+following operations.
 
 * call any function from `<Rinternals.h>` (`Rf_*`, `PROTECT`,
   `R_alloc`, …)
@@ -183,7 +189,8 @@ undefined behaviour, typically a crash you'll see only under load.
 Configuration that requires R (loading models, reading args, building
 caches) belongs on the R side, before `dr_serve()` is called. Pass the
 result to your C handlers through whatever your package already uses
-internally — globals, an opaque pointer in `R_ExternalPtrAddr()`, etc.
+internally. Extract external pointers on the main R thread before
+serving. Keep their owners alive and synchronize shared native state.
 
 ---
 
@@ -194,8 +201,8 @@ internally — globals, an opaque pointer in `R_ExternalPtrAddr()`, etc.
 | `body`, `query`        | drogonR      | drogonR  | duration of the call   |
 | `path_params[i]`       | drogonR      | drogonR  | duration of the call   |
 | `headers[i]`           | drogonR      | drogonR  | duration of the call   |
-| `*out_body`            | handler (`malloc`) | drogonR | until response sent |
-| `*out_content_type`    | handler (`malloc`) | drogonR | until response sent |
+| `*out_body`            | handler (`malloc`) | drogonR | until copied by bridge |
+| `*out_content_type`    | handler (`malloc`) | drogonR | until copied by bridge |
 
 If the handler returns non-zero, drogonR still `free()`s any allocated
 out-pointers — so it is safe to allocate them before discovering the

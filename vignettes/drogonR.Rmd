@@ -18,7 +18,7 @@ path:
 
 1. **`dr_*_cpp()` — C++ shared path.** Handlers are pure C functions in
    another R package, resolved via `R_GetCCallable()` and called on
-   Drogon's worker threads. R is **not** in the hot path. Intended for
+   the native HTTP worker pool (`cpp_workers`). Intended for
    inference packages (ggmlR, llamaR, sd2R) that already do their work
    in C++.
 2. **`dr_app()` + `dr_get()` / `dr_post()` / … — drogonR native.**
@@ -26,11 +26,10 @@ path:
    main R thread, runs the closure, and ships the response back. Full
    control over routes, middleware, response shape. Recommended for new
    APIs written in R.
-3. **`drogonR::pr_run()` — plumber drop-in.** Existing
-   `plumber::pr_run(pr)` becomes `drogonR::pr_run(pr)` with no other
-   changes. The shim translates the plumber router into drogonR routes
-   and serves them via `dr_serve()`. Recommended when you have a
-   plumber codebase and want a faster runtime without rewriting it.
+3. **`drogonR::pr_run()` — plumber compatibility.** The shim translates
+   basic plumber routers into drogonR routes. Check the compatibility
+   vignette if your app uses filters, hooks, custom serialization or
+   plumber-specific request fields.
 
 The variants share the same Drogon server underneath; only the
 registration path differs.
@@ -56,11 +55,11 @@ positional / named-arg matching).
 
 ## Performance snapshot
 
-`wrk -t4 -c50 -d30s` against four servers running the same two routes
-on `localhost`. Workload is intentionally trivial — `/ping` returns a
-fixed `{"ok":true}`, `/ping-text` returns `"ok"` — so the numbers
-measure the framework overhead, not the handler cost. See
-`tools/bench/run.sh` for the harness.
+Historical measurements used `wrk -t4 -c50 -d30s` on loopback.
+The native and cpp-shared servers used four I/O threads. The shim
+used one. The routes return a small object and a string. Plumber and
+the shim wrap scalars in JSON arrays, so response sizes differ.
+See `tools/bench/run.sh` for the harness.
 
 | Variant                  | `/ping` (JSON)        | `/ping-text` (plain)  |
 |--------------------------|-----------------------|-----------------------|
@@ -69,25 +68,18 @@ measure the framework overhead, not the handler cost. See
 | **drogonR plumber-shim** |  94 400 rps,  591 µs  |  99 276 rps,  583 µs  |
 | plumber (baseline)       |   1 078 rps, 44.5 ms  |   1 069 rps, 44.9 ms  |
 
-(rps = requests per second, single-host loopback; latency is the wrk
-average.) Two things to read out of this:
-
-* The cpp-shared path leaves R entirely — its throughput is bounded by
-  Drogon and the kernel, not by anything in this package.
-* Even when an R handler runs per request, the native path is ~100×
-  plumber on JSON and ~200× on plain text, because requests are
-  marshaled onto the main R thread once per dispatch loop instead of
-  per request, and the response is written from C++ without going back
-  through plumber's R-level filter chain.
-
-The shim is slower than native for the same workload — it pays the
-cost of plumber's argument-matching convention (path / query / body
-lookup, default-serialiser dispatch) on every call. It's still well
-above plumber itself because the I/O loop is C++.
+Throughput is measured in requests per second (rps). Latency is the
+average reported by wrk. A route that spends most of its time on a
+database call or model inference may give very different results.
 
 ---
 
 ## A minimal example of each
+
+Run each example in a fresh R session. `dr_serve()` returns immediately.
+The script examples keep the process alive with `later`. The plumber
+shim drives the loop itself. To stop an interactive server, interrupt
+any running loop and call `drogonR::dr_stop()` in that same session.
 
 **Variant 1 — cpp-shared** (in your inference package):
 
@@ -112,11 +104,12 @@ void R_init_yourPackage(DllInfo *dll) {
 ```
 
 ```r
-# In your serving script
+# In a fresh serving session with your backend package installed
 library(drogonR)
 app <- dr_app() |>
   dr_post_cpp("/predict", "yourPackage", "predict")
-dr_serve(app, port = 8080L)
+dr_serve(app, host = "127.0.0.1", port = 8080L)
+if (!interactive()) repeat later::run_now(timeoutSecs = 3600)
 ```
 
 **Variant 2 — drogonR native:**
@@ -127,7 +120,8 @@ app <- dr_app() |>
   dr_get("/users/:id", function(req) {
     dr_json(list(id = req$params[["id"]], ok = TRUE))
   })
-dr_serve(app, port = 8080L)
+dr_serve(app, host = "127.0.0.1", port = 8080L)
+if (!interactive()) repeat later::run_now(timeoutSecs = 3600)
 ```
 
 **Variant 3 — plumber shim:**
@@ -138,8 +132,7 @@ library(plumber)
 pr <- pr() |>
   pr_get("/users/<id>", function(id) list(id = id, ok = TRUE))
 
-# Only this line changes — drogonR::, not plumber::
-drogonR::pr_run(pr, port = 8080L)
+drogonR::pr_run(pr, host = "127.0.0.1", port = 8080L)
 ```
 
 ---
@@ -150,6 +143,7 @@ drogonR::pr_run(pr, port = 8080L)
   variant 1, including memory ownership and the threading rule.
 * `vignette("mode-native",       package = "drogonR")` — `req`/`res`
   shape, response helpers, middleware, lifecycle of `dr_serve()`.
-* `vignette("mode-plumber-shim", package = "drogonR")` — exact subset
-  of plumber the shim implements, what triggers an explicit error,
-  what's silently accepted-and-ignored.
+* `vignette("mode-plumber-shim", package = "drogonR")` — compatibility limits.
+* `vignette("streaming", package = "drogonR")` — chunked HTTP, SSE and cancellation.
+* `vignette("rate-limiting", package = "drogonR")` — budgets and HTTP 429.
+* `vignette("websocket", package = "drogonR")` — servers, clients and rooms.

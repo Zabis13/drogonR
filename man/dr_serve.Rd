@@ -14,7 +14,8 @@ dr_serve(
   cpp_workers = 4L,
   upload_path = NULL,
   bandwidth = 0,
-  bandwidth_burst = NULL
+  bandwidth_burst = NULL,
+  host = "0.0.0.0"
 )
 }
 \arguments{
@@ -67,6 +68,9 @@ exceed it slightly by the size of the TLS record framing.}
 an idle connection may send at full speed before being held to
 `bandwidth`. Defaults to `2 * bandwidth`. Values below one MTU are
 raised to 1500 bytes internally.}
+
+\item{host}{Numeric IPv4 or IPv6 bind address. `localhost` selects
+`127.0.0.1`. The default `0.0.0.0` listens on all IPv4 interfaces.}
 }
 \value{
 `NULL`, invisibly. Prints a one-line listening message.

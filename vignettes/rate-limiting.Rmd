@@ -11,8 +11,8 @@ vignette: >
 knitr::opts_chunk$set(eval = FALSE, comment = "#>")
 ```
 
-`dr_rate_limit()` adds a per-route or per-app cap on how many
-requests are allowed in a rolling time window. Over-budget requests
+`dr_rate_limit()` limits HTTP requests per route or across a group of
+routes within one worker. Over-budget requests
 are rejected with HTTP `429 Too Many Requests` and a `Retry-After`
 header, **before** the request is dispatched to R — so a flood of
 clients can't saturate the dispatcher or your handler.
@@ -28,12 +28,13 @@ app <- dr_app() |>
   # 100 requests per 60 s, applied to every route under /api/
   dr_rate_limit(capacity = 100L, window = 60, routes = "/api/")
 
-dr_serve(app, port = 8080L)
+dr_serve(app, host = "127.0.0.1", port = 8080L)
+if (!interactive()) repeat later::run_now(timeoutSecs = 3600)
 ```
 
 `/health` is unaffected (it is outside the `/api/` prefix).
-`/api/users` is allowed up to 100 hits per 60 s; subsequent hits get
-429 until the window slides forward.
+`/api/users` uses a sliding estimate with a budget of 100 hits per
+60 seconds. A burst of 100 requests can exhaust the initial budget.
 
 ## How it works
 
@@ -49,12 +50,12 @@ pipeline. That means:
 * Native ([dr_get_cpp()]) and streaming-native ([dr_get_cpp_stream()])
   routes are limited too — the gate is in front of the worker pool
   hand-off.
-* Static mounts ([dr_static()]) are *not* gated by `dr_rate_limit()`
-  in the current release; throttle them with a reverse proxy.
+* Static mounts and WebSocket endpoints bypass this check. Use
+  `bandwidth` in `dr_serve()` to cap outgoing bytes per connection.
 
-The `Retry-After` header carries the rule's `window` (rounded up to
-seconds) — a conservative upper bound on how long the client should
-back off.
+The `Retry-After` header gives the longest window across all rules
+matching the route, rounded up to whole seconds. It is a conservative
+hint even when a shorter rule triggered the rejection.
 
 ## Algorithms (`type =`)
 
@@ -64,11 +65,11 @@ dr_rate_limit(app, capacity = 10L, window = 1, type = "fixed_window")
 dr_rate_limit(app, capacity = 10L, window = 1, type = "token_bucket")
 ```
 
-* **`"sliding_window"`** (default) — counts requests in the trailing
-  `window` seconds. Smooth: no clock-edge bursts, but slightly more
-  bookkeeping than a fixed window.
-* **`"fixed_window"`** — `capacity` per fixed wall-clock interval of
-  `window` seconds. Cheapest, but allows a burst of `2 * capacity`
+* **`"sliding_window"`** (default) estimates recent traffic by adding
+  the current count to a fraction of the preceding window's count.
+  Halfway through a window, half of the previous count still applies.
+* **`"fixed_window"`** resets the counter on the first request after
+  `window` seconds have elapsed. It allows a burst of up to `2 * capacity`
   across a window boundary.
 * **`"token_bucket"`** — refills at `capacity / window` tokens per
   second, with `capacity` being the maximum burst. Use this when
@@ -108,8 +109,8 @@ dr_rate_limit(app, capacity = 100L, window = 60,
               routes = c("/api/", "/admin/"))
 ```
 
-`NULL` (the default) matches every registered route — useful for an
-app-wide cap layered on top of per-area rules.
+`NULL` (the default) matches every eligible HTTP route. Use global
+scope to share a single budget across these routes within a worker.
 
 ## Per-IP limiting
 
@@ -125,7 +126,8 @@ overhead for something a reverse proxy already does well.
 
 * Rules are frozen at `dr_serve()` time. Add all `dr_rate_limit()`
   calls before starting the server; they cannot be modified live.
-* Call `dr_rate_limit()` **after** registering routes so prefix
-  matches resolve correctly.
-* The Drogon event loop cannot be restarted in the same R session,
-  so changing rate-limit rules means restarting the R session.
+* Prefix matching happens at startup. You can register routes before
+  or after adding a rule.
+* With four workers, a global capacity of 100 gives each process 100.
+  Use a shared upstream limiter for a single budget across processes.
+* Restart an in-process server in a fresh R session to change rules.

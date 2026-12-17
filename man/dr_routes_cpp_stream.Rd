@@ -31,9 +31,9 @@ dr_post_cpp_stream(
 
 \item{callable}{Symbol name registered via `R_RegisterCCallable`.}
 
-\item{content_type}{Default `Content-Type` for the response.
-Defaults to `"text/event-stream"`. The backend may override this
-per call by writing to `*out_content_type`.}
+\item{content_type}{Response MIME type, default `"text/event-stream"`.
+Headers are set before the handler runs. Leave `*out_content_type`
+at its initial `NULL` value.}
 }
 \value{
 `app`, invisibly.

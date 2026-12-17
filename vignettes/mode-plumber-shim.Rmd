@@ -11,10 +11,9 @@ vignette: >
 knitr::opts_chunk$set(eval = FALSE, comment = "#>")
 ```
 
-If you already have a plumber service, the shim lets you run it under
-drogonR by changing one line. The shim parses the plumber router into
-drogonR routes and dispatches them through `dr_serve()`. Existing
-handlers, paths, and parameter types keep working.
+For basic REST services, the shim translates plumber endpoints into
+drogonR routes and dispatches them through `dr_serve()`. Check the
+supported features below before switching an existing application.
 
 For the overall picture see
 `vignette("drogonR", package = "drogonR")`.
@@ -29,21 +28,22 @@ Existing plumber code:
 library(plumber)
 pr <- pr() |>
   pr_get ("/users/<id:int>", function(id) list(id = id, ok = TRUE)) |>
-  pr_post("/users",          function(req) {
-    body <- jsonlite::fromJSON(req$postBody)
-    list(created = body$name)
-  })
+  pr_post("/users",          function(name) list(created = name))
 
-plumber::pr_run(pr, port = 8080L, docs = FALSE)   # <-- before
+plumber::pr_run(pr, host = "127.0.0.1", port = 8080L, docs = FALSE)
 ```
 
 Becomes:
 
 ```r
-drogonR::pr_run(pr, port = 8080L, docs = FALSE)   # <-- after
+drogonR::pr_run(pr, host = "127.0.0.1", port = 8080L, docs = FALSE)
 ```
 
-That's the whole change. `docs`, `swagger`, `swaggerCallback`,
+The shim blocks while serving. To stop interactively, interrupt the
+loop and run `drogonR::dr_stop()` in the same session. The default
+host is `0.0.0.0`. Use a numeric IP address or `localhost` (127.0.0.1).
+
+`docs`, `swagger`, `swaggerCallback`,
 `quiet` are silently accepted and ignored (the shim has no swagger
 surface, so the flags are inapplicable but valid). Other arguments —
 `threads`, `workers`, `max_queue` — forward to `dr_serve()`.
@@ -60,11 +60,12 @@ surface, so the flags are inapplicable but valid). Other arguments —
   path parameters — query and body values keep plumber's untyped
   shape (string for query, parsed-JSON for body).
 * Handler argument resolution by name: `path > query > JSON body`,
-  with `req` injected if the handler declares a `req` parameter.
+  with a `drogon_request` injected for `req`. Read `req$body` or
+  `drogonR::dr_body(req, as = "json")`. Port handlers that depend
+  on plumber-specific fields such as `req$postBody`.
 * Plumber 1.x default serialisation:
-  `jsonlite::toJSON(auto_unbox = FALSE)` for every return value. Bare
-  strings become JSON arrays (`["hello"]`), exactly as plumber sends
-  them — byte-level parity with `plumber::pr_run()`. If you've already
+  `dr_json(auto_unbox = FALSE)` for ordinary return values. Bare
+  strings become JSON arrays (`["hello"]`). If you've already
   built a JSON string with `jsonlite::toJSON()`, it's emitted
   verbatim.
 * Returning a `dr_response()` / `dr_json()` / `dr_text()` from a
@@ -74,10 +75,10 @@ surface, so the flags are inapplicable but valid). Other arguments —
 
 ---
 
-## What the shim rejects
+## Compatibility limits
 
-Each of these triggers an explicit error at `pr_run()` time, before
-any route is registered, so failure is loud:
+Startup checks reject user filters, detected hooks, mounted routers
+and HTTP methods outside the four listed above.
 
 * **`@filter` / `pr_filter()`** — user-defined filters. Rewrite as
   middleware via `dr_use()` (see `vignette("mode-native")`).
@@ -85,16 +86,18 @@ any route is registered, so failure is loud:
   hooks. Same migration path as filters.
 * **`pr_mount()` / sub-routers** — composing one router from several.
   Flatten into a single `pr()` (or move to native `dr_app()`).
-* **Custom parsers / serialisers** — every response goes through the
-  default plumber JSON serializer. Build the response yourself with
+
+Other unsupported features have different failure modes.
+
+* **Custom parsers / serialisers** can be ignored. Build the response yourself with
   `dr_response(headers = list("Content-Type" = "..."))` if you need
   another format.
-* **`PlumberResponse` / `PlumberFile` return values** — return a
-  list / data.frame for JSON, a string for text, or a
+* **`PlumberResponse` / `PlumberFile` return values** can fail at request
+  time. Return a list / data.frame for JSON, `dr_text()` for text, or a
   `dr_response()` for full control.
 * **The `res` parameter in handlers** — plumber-style mutation of a
   passed-in `res` object isn't supported. The shim warns once per
-  affected route at `pr_run()` time. Set status / headers via the
+  affected route at `pr_run()` time and passes `NULL`. Set status / headers via the
   return value (`dr_response(...)`).
 * **Async handlers, websockets, OpenAPI / swagger assets** — out of
   scope for the shim.
@@ -113,10 +116,10 @@ pr <- pr() |>
     list(id = id, type = typeof(id))     # id arrives as integer
   }) |>
   pr_post("/echo",                  function(req) {
-    list(received = jsonlite::fromJSON(req$postBody))
+    list(received = dr_body(req, as = "json"))
   })
 
-drogonR::pr_run(pr, port = 8080L, docs = FALSE)
+drogonR::pr_run(pr, host = "127.0.0.1", port = 8080L, docs = FALSE)
 ```
 
 Three responses your client will see:
@@ -148,5 +151,5 @@ API (`vignette("mode-native")`) if you want:
   rewrites plumber's `<id:type>` form internally).
 
 If your hot endpoint is C/C++-bound (model inference, embeddings),
-register that endpoint with `dr_get_cpp()` and leave the rest under
-the shim — see `vignette("mode-cpp-shared", package = "drogonR")`.
+use a native `dr_app()` to combine R and `dr_get_cpp()` routes.
+The shim constructs its own app internally.

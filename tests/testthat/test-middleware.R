@@ -12,6 +12,34 @@ run <- function(app, handler) {
     query = character()))
 }
 
+test_that("middleware and error hooks preserve path captures and timestamps", {
+  input <- structure(list(method = "GET", path = "/users/42", body = "",
+                          params = c(id = "42")), accepted_at = 1,
+                     request_start = 2, enqueued_at = 3)
+  snapshot <- function(req) {
+    paste(req$params[["id"]], attr(req, "accepted_at"),
+          attr(req, "request_start"), attr(req, "enqueued_at"))
+  }
+  app <- dr_app() |> dr_use(function(req, nxt) nxt())
+  expect_identical(drogonR:::.dr_wrap_handler(snapshot, app)(input)$body,
+                   "42 1 2 3")
+  app <- dr_app() |> dr_on_error(function(req, err) snapshot(req))
+  fail <- function(req) stop("failed")
+  expect_identical(drogonR:::.dr_wrap_handler(fail, app)(input)$body,
+                   "42 1 2 3")
+})
+
+test_that("streams survive middleware and error wrapping", {
+  app <- dr_app() |>
+    dr_use(function(req, nxt) nxt()) |>
+    dr_use(function(req, nxt) nxt())
+  stream <- dr_stream(function(state, cancelled) list(chunk = "ok", done = TRUE))
+  expect_identical(run(app, function(req) stream), stream)
+  sse <- dr_stream_sse(function(state, cancelled) list(data = "ok", done = TRUE))
+  app <- dr_app() |> dr_on_error(function(req, err) sse)
+  expect_identical(run(app, function(req) stop("failed")), sse)
+})
+
 test_that("dr_use validates inputs", {
   app <- dr_app()
   expect_error(dr_use(app, "not a function"), "must be a function")

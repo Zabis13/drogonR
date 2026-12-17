@@ -30,6 +30,7 @@
 
 // drogonR-cpp-stream: TcpConnection/setUserCloseCallback live here.
 #include <trantor/net/TcpConnection.h>
+#include <trantor/net/InetAddress.h>
 #include <trantor/net/inner/RateLimitBucket.h>
 
 namespace drogonR {
@@ -237,9 +238,8 @@ static bool resolveSafely(const std::string &dir,
 }
 
 // Mount a directory of static files at `mount`. Drogon's
-// HttpResponse::newFileResponse handles MIME detection, Range
-// requests, and 404 on missing files; we only have to gate path
-// traversal up front.
+// Serve the full file after checking the path. newFileResponse handles
+// MIME detection and missing files.
 static void installStaticMount(const StaticMount &sm) {
     std::string regex = "^" + escapeRegex(sm.mount) + "/(.*)$";
     std::string dir   = sm.dir;
@@ -1111,8 +1111,22 @@ SEXP drogonR_reset_fork_state(void) {
     return R_NilValue;
 }
 
+// Report invalid addresses on the main R thread before launching workers
+// or entering ListenerManager on the server thread.
+SEXP drogonR_validate_host(SEXP host_) {
+    if (TYPEOF(host_) != STRSXP || LENGTH(host_) != 1 ||
+        STRING_ELT(host_, 0) == NA_STRING)
+        Rf_error("host must be a single string");
+    const char *host = CHAR(STRING_ELT(host_, 0));
+    const bool ipv6 = std::strchr(host, ':') != nullptr;
+    if (trantor::InetAddress(host, 0, ipv6).isUnspecified())
+        Rf_error("host must be a numeric IPv4 or IPv6 address or localhost");
+    return R_NilValue;
+}
+
 SEXP drogonR_server_start(SEXP port_, SEXP threads_, SEXP upload_path_,
-                          SEXP max_queue_, SEXP cpp_workers_) {
+                          SEXP max_queue_, SEXP cpp_workers_, SEXP host_) {
+    drogonR_validate_host(host_);
     drogonR::requireLaterInitializedExternal();
     if (drogonR::g_running.load()) {
         Rf_error("server is already running");
@@ -1211,7 +1225,7 @@ SEXP drogonR_server_start(SEXP port_, SEXP threads_, SEXP upload_path_,
 #endif
     drogon::app().getLoop()->resetAfterFork();
 
-    drogon::app().addListener("0.0.0.0", port);
+    drogon::app().addListener(CHAR(STRING_ELT(host_, 0)), port);
 
     drogonR::g_running.store(true);
     drogonR::g_everStarted.store(true);

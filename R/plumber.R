@@ -6,10 +6,8 @@
 # `plumber::pr_run(pr)` for `drogonR::pr_run(pr)` and getting the same
 # request/response semantics.
 #
-# Anything plumber-specific that we don't faithfully reproduce raises an
-# explicit error at pr_run() time -- never silently. The shim is for
-# basic REST APIs, not the full plumber surface (no filters, hooks,
-# sub-routers, parsers, async, websockets).
+# Startup checks cover filters, hooks and mounts. See the compatibility
+# vignette for features that cannot be detected during registration.
 
 # Plumber registers four default filters on every `pr()`. Any user-added
 # filter (via `@filter` annotation or `pr$filter()`) is on top of these,
@@ -44,15 +42,13 @@
 #' Filters (`@filter`), hooks (`pr_hook()`), mounts (`pr_mount()`),
 #' custom parsers/serialisers, OpenAPI assets, websockets, async
 #' handlers, and the `res` (response) parameter of plumber handlers.
-#' Each of these triggers an explicit error or per-route warning at
-#' `pr_run()` time so failure is loud, not silent. If you need any of
-#' these, use the native [dr_app()] API.
+#' User filters, detected hooks and mounts raise errors at startup.
+#' A handler declaring `res` gets a warning and receives `NULL`. Other
+#' unsupported features may be ignored or fail during a request.
 #'
 #' @param pr A `Plumber` router created by [plumber::pr()].
-#' @param host Host to bind. Only `"0.0.0.0"`, `"127.0.0.1"`,
-#'   `"localhost"`, and `"::"` are accepted; anything else triggers a
-#'   warning and binds to `0.0.0.0` (drogonR always binds to the
-#'   wildcard).
+#' @param host Numeric IPv4 or IPv6 bind address passed to [dr_serve()].
+#'   Use `localhost` for `127.0.0.1`. Defaults to all IPv4 interfaces.
 #' @param port TCP port, integer in `1..65535`.
 #' @param ... Additional arguments forwarded to [dr_serve()] (e.g.
 #'   `threads`, `workers`, `max_queue`). Plumber-specific arguments
@@ -61,9 +57,8 @@
 #'   so that an existing `plumber::pr_run(pr, docs = FALSE)` call site
 #'   keeps working after swapping in the shim.
 #'
-#' @return `NULL`, invisibly. Blocks the calling thread until the
-#'   drogonR server is stopped from another R session via
-#'   [dr_stop()] (this matches `plumber::pr_run()` semantics).
+#' @return `NULL`, invisibly. Blocks while the server is running.
+#'   After interrupting the loop, call [dr_stop()] in the same session.
 #' @export
 pr_run <- function(pr, host = "0.0.0.0", port = 8080L, ...) {
   if (!requireNamespace("plumber", quietly = TRUE)) {
@@ -72,13 +67,6 @@ pr_run <- function(pr, host = "0.0.0.0", port = 8080L, ...) {
   if (!inherits(pr, "Plumber")) {
     stop("`pr` must be a Plumber router (see plumber::pr())",
          call. = FALSE)
-  }
-  if (!is.character(host) || length(host) != 1L || is.na(host)) {
-    stop("`host` must be a single string", call. = FALSE)
-  }
-  if (!host %in% c("0.0.0.0", "127.0.0.1", "localhost", "::")) {
-    warning("drogonR::pr_run: host='", host,
-            "' ignored, binding to 0.0.0.0", call. = FALSE)
   }
   .dr_reject_unsupported_plumber(pr)
 
@@ -91,17 +79,11 @@ pr_run <- function(pr, host = "0.0.0.0", port = 8080L, ...) {
 
   app <- .dr_plumber_to_app(pr)
   do.call(dr_serve,
-          c(list(app, port = as.integer(port)), dots))
+          c(list(app, port = port, host = host), dots))
 
-  # plumber::pr_run() blocks the calling R session servicing requests;
-  # we run dr_serve() in-process which already kicks off Drogon on its
-  # own thread. Drive later::run_now() so handlers actually fire on
-  # this main thread until the user calls dr_stop() from elsewhere or
-  # interrupts. Mirrors dr_serve()'s implicit assumption that the
-  # caller will keep the main thread spinning.
-  repeat {
-    later::run_now(timeoutSecs = 3600)
-    if (!isTRUE(dr_running())) break
+  # A supervisor has worker processes but no local listener.
+  while (dr_running() || any(dr_status()$alive)) {
+    later::run_now(timeoutSecs = 1)
   }
   invisible(NULL)
 }
@@ -233,10 +215,7 @@ pr_run <- function(pr, host = "0.0.0.0", port = 8080L, ...) {
 # (plumber-style mutation isn't supported; the warning fired at
 # pr_run() time covers this).
 #
-# Return-value handling matches plumber 1.x defaults: data.frame and
-# unnamed/named lists serialize as JSON via dr_json(); a single
-# character string becomes plain text; a numeric/logical scalar is
-# wrapped through dr_json() so length-1 vectors auto-unbox.
+# Ordinary return values use JSON with auto_unbox = FALSE.
 .dr_wrap_plumber_handler <- function(fn, param_type = list()) {
   force(fn); force(param_type)
   param_names <- names(formals(fn))

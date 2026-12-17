@@ -11,34 +11,34 @@ APIs from R, with substantially higher throughput. The Drogon, Trantor
 and JsonCpp sources are bundled and built statically — no external
 installation of Drogon is required.
 
-> **Status:** 0.1.8, in development. Builds and passes `R CMD check` on
-> Linux, Windows, and macOS (CRAN check farm, all green).
+> Development version 0.2.0. See the R-hub badges above for check results.
 
 ## Architecture
 
 ```
-[Drogon I/O threads]  →  [Lock-free queue]  →  [R main thread]
+[Drogon I/O threads]  →  [Bounded queue]    →  [R main thread]
         ↑                                              ↓
   Accept HTTP                                  Execute R handler
   Parse request                                Build R response
-  TLS / HTTP/2                                       ↓
+  HTTP/1.1                                           ↓
         ←──────────── [Response callback] ←───────────
 ```
 
 * Drogon runs in its own C++ thread; R handlers are dispatched on the
   main R thread via a thread-safe queue.
-* C++-only routes can bypass the queue entirely.
-* Multi-process scaling is provided via forked workers (each worker has
-  its own R session listening on the same port via `SO_REUSEPORT`).
+* Native HTTP handlers run in a separate pool controlled by `cpp_workers`.
+  Native WebSocket handlers run directly on the I/O thread.
+* On Linux and macOS, multiple Rscript processes can listen on the same
+  port via `SO_REUSEPORT`. Each has its own R state and request queue.
 
 ## Benchmarks
 
-Same workload (`GET /ping` returning `{"ok":true}`, and `GET
-/ping-text` returning `"ok"`), four servers running side by side, one
-at a time, measured with `wrk -t4 -c50 -d30s` on AMD Ryzen 5 5600
-(6 cores). drogonR runs with `threads=4`, single worker; plumber is
-single-threaded by design. The four columns are the three drogonR
-serving paths plus the plumber baseline:
+Historical loopback measurements with `wrk -t4 -c50 -d30s` on an AMD
+Ryzen 5 5600 (6 cores). The harness measures one server at a time.
+Native and cpp-shared use four I/O threads. The shim uses the default
+one. Each runs in a single process. The routes return a small JSON
+object and a string. The plumber paths wrap scalars in JSON arrays,
+so the response bytes differ across implementations.
 
 * **cpp-shared** — `dr_get_cpp()`, handler is a C function in another
   R package, R is not in the request hot path.
@@ -54,14 +54,8 @@ serving paths plus the plumber baseline:
 | `/ping-text` requests/sec       |        **234 753** |        218 163 |               99 276 |   1 069 |
 | `/ping-text` avg latency        |             202 µs |         252 µs |               583 µs | 44.9 ms |
 
-Two things to read out of this:
-
-* The cpp-shared path leaves R entirely — its throughput is bounded
-  by Drogon and the kernel, ~240k rps for a trivial handler.
-* Even when an R closure runs per request (native, shim), drogonR is
-  ~90–220× plumber, because the I/O loop is C++ and requests are
-  marshaled onto the main R thread once per dispatch tick instead of
-  per request.
+These short handlers primarily measure dispatch and serialization costs.
+Benchmark your own routes when handler time dominates.
 
 The bench scripts live at `tools/bench/run.sh` (all four servers) and
 `tools/bench/profile.sh` (single-route `perf record -g` flame).
@@ -85,10 +79,11 @@ install.packages("/path/to/drogonR", repos = NULL, type = "source")
 
 * C++17 compiler (GCC ≥ 7, Clang ≥ 5)
 * GNU make
-* (optional) OpenSSL development headers for HTTPS support
+* Optional OpenSSL development headers for outbound `wss://` connections
 
-The configure script auto-detects OpenSSL via `pkg-config` and falls
-back to a plain-HTTP build if it is not found. To force the choice:
+The Unix configure script probes for OpenSSL. The server listener
+serves HTTP and `ws://`. Use a reverse proxy for inbound TLS.
+You can select the build explicitly.
 
 ```bash
 R CMD INSTALL --configure-args="--with-openssl"    drogonR
@@ -109,21 +104,26 @@ app <- dr_app() |>
     # `:id`, `<id>` and `{id}` are accepted interchangeably.
     dr_json(list(user_id = req$params[["id"]]))
   }) |>
-  dr_post("/predict", function(req) {
+  dr_post("/echo", function(req) {
     body <- dr_body(req, as = "json")
-    dr_json(list(prediction = model_predict(body$data)))
-  }) |>
-  dr_get("/login", function(req) dr_redirect("/auth/sso")) |>
-  dr_get("/report.csv", function(req) {
-    dr_file("/srv/reports/latest.csv", download_as = "Q3-report.csv")
+    dr_json(list(received = body))
   })
 
-# Single-process serve.
-dr_serve(app, port = 8080L, threads = 4L)
-
-# When done:
-dr_stop()
+dr_serve(app, host = "127.0.0.1", port = 8080L, threads = 4L)
 ```
+
+Try `curl http://127.0.0.1:8080/users/42` from another terminal.
+`dr_serve()` returns immediately. In a standalone Rscript, append
+`repeat later::run_now(timeoutSecs = 3600)` to keep the process alive
+and dispatch callbacks. Interactive R handles this at the prompt.
+Call `dr_stop()` in the serving session when finished. An in-process
+server needs a fresh R session to start again.
+
+The default bind address is `0.0.0.0` (all IPv4 interfaces).
+`localhost` selects `127.0.0.1`. Numeric IPv6 addresses are also accepted.
+For request timing, read `attr(req, "accepted_at")`,
+`attr(req, "request_start")` and `attr(req, "enqueued_at")` in seconds
+since the Unix epoch. See `vignette("mode-native", package = "drogonR")`.
 
 ### Response helpers
 
@@ -139,10 +139,10 @@ dr_stop()
 
 ### Multi-process workers
 
-For inference-bound APIs, fork N R worker processes that share the
-listening port via `SO_REUSEPORT`. Each worker has its own R session,
-so per-worker state (models, caches) can be loaded once in
-`on_worker_start`:
+On Linux and macOS, `workers > 1` starts fresh Rscript processes through
+`processx`. The parent supervises them. Load models and other per-worker
+state in `on_worker_start`. Each process has its own rate limits,
+WebSocket rooms and C++ worker pool. Windows supports `workers = 1`.
 
 ```r
 dr_serve(app, port = 8080L, workers = 8L,
@@ -184,12 +184,12 @@ app <- dr_app() |>
     dr_stream_sse(
       state = list(i = 0L, n = 5L),
       generator = function(state, cancelled) {
-        if (cancelled || state$i >= state$n) {
+        if (cancelled) {
           return(list(data = "", state = state, done = TRUE))
         }
         state$i <- state$i + 1L
         list(data  = sprintf("tick %d", state$i),
-             state = state, done = FALSE)
+             state = state, done = state$i >= state$n)
       })
   })
 ```
@@ -206,7 +206,7 @@ get HTTP 429 with a `Retry-After` header.
 ```r
 app <- dr_app() |>
   dr_get("/health",    function(req) "ok") |>
-  dr_get("/api/users", function(req) dr_json(list(...))) |>
+  dr_get("/api/users", function(req) dr_json(list(users = c("Ada", "Sam")))) |>
   # 100 req / 60 s, per-route, applied to anything under /api/
   dr_rate_limit(capacity = 100L, window = 60, routes = "/api/")
 ```
@@ -214,8 +214,8 @@ app <- dr_app() |>
 Algorithms: `"sliding_window"` (default), `"fixed_window"`,
 `"token_bucket"`. Scope: `"per_route"` (default — each matched route
 gets its own bucket) or `"global"` (one bucket shared across the
-match set). Per-IP throttling is intentionally out of scope — do
-that in a reverse proxy. See `vignette("rate-limiting",
+match set within each worker). For per-IP throttling, use
+a reverse proxy. See `vignette("rate-limiting",
 package = "drogonR")`.
 
 ### Bandwidth shaping
@@ -233,25 +233,31 @@ dr_serve(app, port = 8080,
 ```
 
 The limit is per connection, not a server-wide total; `bandwidth = 0`
-(the default) disables shaping entirely and costs nothing. Under TLS
-it applies to the plaintext, so bytes on the wire exceed it slightly
-by the size of the TLS record framing.
+(the default) disables shaping. The default burst is twice the rate.
 
 ### WebSocket
 
 Register a full-duplex WebSocket endpoint with `dr_ws()`. Unlike the
 request/response routes, a connection is long-lived: the server can
-push to the client at any time with `dr_ws_send()`, and every frame
-from the client arrives at `on_message`. The hooks run on the main R
-thread, so they may touch R state freely.
+push to the client with `dr_ws_send()`. The main R thread receives each
+complete text or binary message once. Drogon assembles fragments and
+handles Ping, Pong and Close internally.
 
 ```r
 app <- dr_app() |>
   dr_ws("/ws/echo",
         on_connect = function(conn) dr_ws_send(conn, "welcome"),
-        on_message = function(conn, msg, binary) dr_ws_send(conn, msg),
-        on_close   = function(conn) message("gone"))
+        on_message = function(conn, msg, binary) dr_ws_send(conn, msg, binary),
+        on_close   = function(conn, code, clean) {
+          message("closed with code ", code, ", clean = ", clean)
+        })
 ```
+
+Use `dr_ws_close(conn)` to initiate a close. Existing one-argument
+`on_close(conn)` handlers still work. For outbound connections use
+`dr_ws_connect()`, `dr_ws_client_send()` and `dr_ws_client_close()`.
+See `vignette("websocket", package = "drogonR")` for examples, close
+codes and the limits of binary data in R strings.
 
 Broadcast rooms fan a message out to many connections at once, so you
 don't have to track handles yourself:
@@ -266,7 +272,7 @@ app <- dr_app() |>
 
 For a backend that owns the socket and streams from C/C++ (e.g. an LLM
 emitting tokens), `dr_ws_cpp(app, path, package, callable)` serves
-every frame with a compiled handler on Drogon's I/O thread, bypassing
+complete messages with a compiled handler on Drogon's I/O thread, bypassing
 R entirely. The handler signature is `drogonr_ws_handler_t` in
 `inst/include/drogonR.h`; its `send` callback is thread-safe and may be
 called from a detached backend thread.
@@ -292,11 +298,6 @@ itself. All three default to `0` (off).
 
 drogonR itself is released under the MIT license.
 
-The package bundles the following third-party libraries, all under the
-MIT license, with their original copyright notices preserved:
-
-* **Drogon** © an-tao and contributors
-* **Trantor** © an-tao and contributors
-* **JsonCpp** © Baptiste Lepilleur and contributors
-
-See `LICENSE.note` for details.
+Bundled dependencies retain their own licenses. See [LICENSE.note](LICENSE.note)
+for Drogon, Trantor, JsonCpp and wepoll, and the
+[mman-win32 license](src/mman-win32/LICENSE) for the Windows mmap shim.

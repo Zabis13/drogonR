@@ -66,13 +66,11 @@ test_that("stream generator sees cancelled = TRUE after client disconnect", {
             state = list(i = 0L),
             next_chunk = function(state, cancelled) {
               if (cancelled) {
-                cat("CANCEL ", state$i, "\n", sep = "",
-                    file = log, append = TRUE)
+                cat(sprintf("CANCEL %d\n", state$i), file = log, append = TRUE)
                 return(list(chunk = "", state = state, done = TRUE))
               }
               state$i <- state$i + 1L
-              cat("TICK ", state$i, "\n", sep = "",
-                  file = log, append = TRUE)
+              cat(sprintf("TICK %d\n", state$i), file = log, append = TRUE)
               list(chunk = sprintf("data: %d\n\n", state$i),
                    state = state, done = FALSE)
             })
@@ -134,8 +132,7 @@ test_that("stream generator sees cancelled = TRUE after client disconnect", {
     message("saw_two=FALSE bytes_read=", length(buf),
             " log_exists=", file.exists(log_path))
     if (file.exists(log_path)) {
-      message("---- log after read ----\n",
-              paste(readLines(log_path, warn = FALSE), collapse = "\n"))
+      message("---- log after read ----\n", read_event_log(log_path)$text)
     }
     if (length(buf) > 0L) {
       message("---- first 400 bytes of response ----\n",
@@ -144,42 +141,40 @@ test_that("stream generator sees cancelled = TRUE after client disconnect", {
   }
   expect_true(saw_two, info = "did not receive two SSE frames in time")
 
-  # Server detects disconnect on the next send() after our close. Poll
-  # the log until the CANCEL line appears, or fail.
+  # Poll only for readiness. A prefix such as "CANCEL 1" may grow
+  # into "CANCEL 12" before the child writes the newline.
   deadline <- Sys.time() + 5
   cancel_seen <- FALSE
-  cancel_at   <- NA_integer_
+  cancel_pattern <- "^CANCEL [0-9]+$"
   while (Sys.time() < deadline) {
-    if (file.exists(log_path)) {
-      lines <- readLines(log_path, warn = FALSE)
-      cancel_lines <- grep("^CANCEL ", lines, value = TRUE)
-      if (length(cancel_lines) >= 1L) {
-        cancel_seen <- TRUE
-        cancel_at   <- as.integer(sub("^CANCEL ", "", cancel_lines[[1L]]))
-        break
-      }
-    }
+    cancel_seen <- any(grepl(cancel_pattern, read_event_log(log_path)$lines))
+    if (cancel_seen) break
     Sys.sleep(0.05)
   }
-  if (!cancel_seen) failed$any <- TRUE
-  expect_true(cancel_seen, info = "generator never saw cancelled = TRUE")
 
-  # After teardown the generator must not run again. Wait a bit, then
-  # confirm the tick count is frozen.
+  # Check for duplicate callbacks and further ticks in one final snapshot.
   Sys.sleep(0.5)
-  if (!file.exists(log_path)) {
-    failed$any <- TRUE
-    message("log_path missing at final check: ", log_path)
-    lines_after <- character(0)
-  } else {
-    lines_after <- readLines(log_path, warn = FALSE)
+  snapshot <- read_event_log(log_path)
+  tick <- grepl("^TICK [0-9]+$", snapshot$lines)
+  cancel <- grepl(cancel_pattern, snapshot$lines)
+  ticks_after <- sum(tick)
+  cancels <- sum(cancel)
+  cancel_at <- if (cancels == 1L) {
+    as.numeric(sub("^CANCEL ", "", snapshot$lines[cancel]))
+  } else NA_real_
+
+  # Preserve the original allowance for one in-flight tick.
+  valid <- all(tick | cancel) && is.finite(cancel_at) &&
+    cancel_at <= .Machine$integer.max
+  frozen <- valid && ticks_after <= cancel_at + 1
+  if (!cancel_seen || !frozen) failed$any <- TRUE
+  detail <- function(reason) {
+    paste0(reason, " (cancels=", cancels, ", cancel_at=", cancel_at,
+           ", ticks_after=", ticks_after, ")\n---- raw log ----\n",
+           snapshot$text, "---- EOF ----")
   }
-  ticks_after <- sum(grepl("^TICK ", lines_after))
-  cancels     <- sum(grepl("^CANCEL ", lines_after))
-  if (cancels != 1L || ticks_after > cancel_at + 1L) failed$any <- TRUE
-  expect_equal(cancels, 1L, info = "CANCEL must fire exactly once")
-  # Tick count after a brief wait should not exceed cancel_at + a small
-  # tolerance: at most one in-flight tick may have run between send()
-  # failing and the pump observing the flag.
-  expect_lte(ticks_after, cancel_at + 1L)
+  expect_true(cancel_seen, info = detail("No complete CANCEL within 5 seconds"))
+  expect_equal(cancels, 1L, info = detail("CANCEL must fire exactly once"))
+  expect_true(frozen, info = detail(if (valid) "Generator kept ticking after CANCEL"
+                                    else "Invalid or missing event record"))
 })

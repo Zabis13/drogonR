@@ -110,6 +110,12 @@ test_that("pr_run serves plumber routes end-to-end", {
   on.exit({ stop_proc(proc); unlink(app) }, add = TRUE)
   wait_ready(port, "/__ping__")
 
+  if (file.exists("/proc/net/tcp")) {
+    listeners <- readLines("/proc/net/tcp", warn = FALSE)
+    pattern <- sprintf(" 0100007F:%04X [^ ]+ 0A ", port)
+    expect_true(any(grepl(pattern, listeners)))
+  }
+
   # Bare-string return — plumber wraps as ["..."] via its default
   # JSON serializer; the shim must do the same to stay drop-in.
   r <- GET(port, "/hello")

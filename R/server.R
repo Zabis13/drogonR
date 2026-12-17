@@ -191,7 +191,7 @@ dr_delete <- function(app, path, handler) {
 #' Bind a path to a handler implemented in another R package's C / C++
 #' code, looked up via [base::getNativeSymbolInfo()]-style
 #' `R_RegisterCCallable` / `R_GetCCallable`. The handler runs on
-#' Drogon's worker thread pool — **never** on the R main thread — so
+#' the native HTTP pool configured by `cpp_workers`, so
 #' its hot path bypasses the R dispatcher entirely. Use this for
 #' inference-bound APIs (embeddings, classifiers, GGML/llama.cpp
 #' wrappers) where SEXP allocation and `R_tryEval` per request would
@@ -386,9 +386,9 @@ dr_delete_cpp <- function(app, path, package, callable) {
 #' @param path URL path; same syntax as [dr_get()].
 #' @param package R package that exposes the handler.
 #' @param callable Symbol name registered via `R_RegisterCCallable`.
-#' @param content_type Default `Content-Type` for the response.
-#'   Defaults to `"text/event-stream"`. The backend may override this
-#'   per call by writing to `*out_content_type`.
+#' @param content_type Response MIME type, default `"text/event-stream"`.
+#'   Headers are set before the handler runs. Leave `*out_content_type`
+#'   at its initial `NULL` value.
 #'
 #' @return `app`, invisibly.
 #' @name dr_routes_cpp_stream
@@ -437,6 +437,8 @@ dr_post_cpp_stream <- function(app, path, package, callable,
 #'
 #' @param app A `drogon_app` with at least one registered route.
 #' @param port TCP port to bind, integer in `1..65535`. Defaults to 8080.
+#' @param host Numeric IPv4 or IPv6 bind address. `localhost` selects
+#'   `127.0.0.1`. The default `0.0.0.0` listens on all IPv4 interfaces.
 #' @param threads Number of Drogon I/O threads per worker, integer `>= 1`.
 #'   Defaults to 1.
 #' @param workers Number of OS-level worker processes. `1L` (default)
@@ -497,12 +499,17 @@ dr_serve <- function(app, port = 8080L, threads = 1L,
                      cpp_workers = 4L,
                      upload_path = NULL,
                      bandwidth = 0,
-                     bandwidth_burst = NULL) {
+                     bandwidth_burst = NULL, host = "0.0.0.0") {
   .dr_check_app(app)
   if (isTRUE(.Call(drogonR_server_running))) {
     stop("a drogonR server is already running in this process; ",
          "call dr_stop() first", call. = FALSE)
   }
+  if (!is.character(host) || length(host) != 1L || is.na(host))
+    stop("`host` must be a single string", call. = FALSE)
+  if (host == "localhost") host <- "127.0.0.1"
+  .Call(drogonR_validate_host, host)
+  address <- if (grepl(":", host, fixed = TRUE)) paste0("[", host, "]") else host
   port        <- as.integer(port)
   threads     <- as.integer(threads)
   workers     <- as.integer(workers)
@@ -540,7 +547,7 @@ dr_serve <- function(app, port = 8080L, threads = 1L,
          call. = FALSE)
   }
   if (workers > 1L && .Platform$OS.type == "windows") {
-    stop("workers > 1 is not supported on Windows (no fork())",
+    stop("workers > 1 is not supported on Windows",
          call. = FALSE)
   }
   if (!is.null(on_worker_start) && !is.function(on_worker_start)) {
@@ -557,7 +564,7 @@ dr_serve <- function(app, port = 8080L, threads = 1L,
   upload_path <- normalizePath(upload_path, mustWork = TRUE)
   n_routes <- length(app$routes) + length(app$cpp_routes) +
               length(app$cpp_stream_routes) +
-              length(app$static_mounts)
+              length(app$static_mounts) + length(app$ws_routes)
   if (n_routes == 0L) {
     warning("no routes registered on this app", call. = FALSE)
   }
@@ -607,8 +614,8 @@ dr_serve <- function(app, port = 8080L, threads = 1L,
     }
     app$port <- port
     .Call(drogonR_server_start, port, threads, upload_path, max_queue,
-          cpp_workers)
-    message("drogonR listening on http://0.0.0.0:", port,
+          cpp_workers, host)
+    message("drogonR listening on http://", address, ":", port,
             " (threads=", threads, ", workers=1, routes=",
             length(app$routes),
             ", cpp_routes=", length(app$cpp_routes),
@@ -634,20 +641,26 @@ dr_serve <- function(app, port = 8080L, threads = 1L,
                upload_path     = upload_path,
                on_worker_start = on_worker_start,
                max_queue       = max_queue,
-               cpp_workers     = cpp_workers),
+               cpp_workers     = cpp_workers,
+               bandwidth       = bandwidth,
+               bandwidth_burst = bandwidth_burst,
+               host            = host),
           rds_path)
   procs <- vector("list", workers)
+  child_env <- Sys.getenv()
+  child_env["R_LIBS"] <- paste(.libPaths(), collapse = .Platform$path.sep)
   for (i in seq_len(workers)) {
     procs[[i]] <- processx::process$new(
       command = rscript,
       args    = c("--vanilla", worker_script, rds_path, as.character(i)),
+      env     = child_env,
       stdout  = "",
       stderr  = "")
   }
   .drogonR_state$worker_procs <- procs
   .drogonR_state$worker_rds   <- rds_path
   message("drogonR supervisor: ", workers, " workers on ",
-          "http://0.0.0.0:", port, " (threads=", threads,
+          "http://", address, ":", port, " (threads=", threads,
           ", routes=", length(app$routes),
           ", cpp_routes=", length(app$cpp_routes),
           ", cpp_stream_routes=", length(app$cpp_stream_routes),
@@ -726,9 +739,9 @@ dr_stop <- function() {
   invisible(NULL)
 }
 
-#' Status of forked worker processes
+#' Status of worker processes
 #'
-#' Reports which workers forked by [dr_serve()] are still alive.
+#' Reports which workers started by [dr_serve()] are still alive.
 #' Polls only when called — there is no background supervisor in v0.1,
 #' so dead workers are noticed only here or at [dr_stop()] time. Returns
 #' an empty data frame in single-process mode.
@@ -836,7 +849,7 @@ dr_on_error <- function(app, fn) {
 #'
 #' Serve every file under `dir` at URLs starting with `mount`. The
 #' files are streamed by Drogon directly from a C++ I/O thread (R is
-#' never invoked), so this path supports `Range` requests and
+#' never invoked). The mount serves complete files and
 #' auto-detects `Content-Type`. Both `GET` and `HEAD` are accepted;
 #' missing files return 404, attempted path traversal returns 403.
 #'
@@ -902,22 +915,21 @@ dr_static <- function(app, mount, dir) {
 #' proxy (nginx, Caddy, Cloudflare). This API is for shaping load on
 #' specific endpoints from the application side.
 #'
-#' Call `dr_rate_limit()` *after* registering routes (so prefix
-#' matches resolve correctly) and *before* [dr_serve()].
+#' Rules are matched at [dr_serve()] time. Each worker has its own
+#' buckets, including rules with global scope.
 #'
 #' @param app A `drogon_app` from [dr_app()].
 #' @param capacity Maximum number of requests allowed in `window`
 #'   seconds (per-bucket; see `scope`). Integer `>= 1`.
 #' @param window Time window for the bucket, in seconds. Default `60`.
-#' @param type One of `"sliding_window"` (default — counts requests
-#'   in the trailing `window` seconds), `"fixed_window"` (resets at
-#'   wall-clock boundaries), or `"token_bucket"` (constant refill rate
-#'   with burst capacity).
+#' @param type One of `"sliding_window"` (default, weighted estimate
+#'   across two windows), `"fixed_window"` (resets after the interval
+#'   elapses), or `"token_bucket"` (constant refill with burst capacity).
 #' @param scope `"per_route"` (default) gives every matched route its
 #'   own bucket. `"global"` makes one bucket shared across all routes
 #'   matched by this rule.
 #' @param routes Either `NULL` (the default — applies to every
-#'   registered route) or a character vector of path **prefixes**
+#'   HTTP handler except static mounts and WebSockets) or path **prefixes**
 #'   (e.g. `c("/api/", "/stream/")`). A route matches if its path
 #'   starts with any of the given prefixes.
 #'

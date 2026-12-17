@@ -234,7 +234,7 @@ test_that("PlumberResponse / PlumberFile return values fail loudly", {
                "PlumberResponse/PlumberFile.*not supported")
 })
 
-test_that("pr_run validates host and emits warning for non-wildcard", {
+test_that("pr_run validates the requested bind address before startup", {
   skip_if_no_plumber()
   src <- c("#* @get /a", "function() 'a'")
   tmp <- tempfile(fileext = ".R"); writeLines(src, tmp)
@@ -243,9 +243,8 @@ test_that("pr_run validates host and emits warning for non-wildcard", {
   # passing an invalid type so we error before dr_serve() is called.
   expect_error(pr_run(pr, host = NA_character_), "single string")
   expect_error(pr_run("not a router"), "Plumber router")
-  # Non-wildcard host → warning. Use a port we never bind by erroring
-  # afterwards via an obviously bad port.
-  expect_warning(
-    tryCatch(pr_run(pr, host = "10.0.0.1", port = 0L), error = function(e) NULL),
-    "host.*ignored")
+  expect_error(pr_run(pr, host = "invalid.host", port = 0L), "IPv4")
+  for (host in c("localhost", "10.0.0.1", "::1", "::")) {
+    expect_error(pr_run(pr, host = host, port = 0L), "port")
+  }
 })

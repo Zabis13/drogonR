@@ -21,17 +21,16 @@ seconds (per-bucket; see `scope`). Integer `>= 1`.}
 
 \item{window}{Time window for the bucket, in seconds. Default `60`.}
 
-\item{type}{One of `"sliding_window"` (default — counts requests
-in the trailing `window` seconds), `"fixed_window"` (resets at
-wall-clock boundaries), or `"token_bucket"` (constant refill rate
-with burst capacity).}
+\item{type}{One of `"sliding_window"` (default, weighted estimate
+across two windows), `"fixed_window"` (resets after the interval
+elapses), or `"token_bucket"` (constant refill with burst capacity).}
 
 \item{scope}{`"per_route"` (default) gives every matched route its
 own bucket. `"global"` makes one bucket shared across all routes
 matched by this rule.}
 
 \item{routes}{Either `NULL` (the default — applies to every
-registered route) or a character vector of path **prefixes**
+HTTP handler except static mounts and WebSockets) or path **prefixes**
 (e.g. `c("/api/", "/stream/")`). A route matches if its path
 starts with any of the given prefixes.}
 }
@@ -51,8 +50,8 @@ Per-IP limiting is intentionally not provided: do that in a reverse
 proxy (nginx, Caddy, Cloudflare). This API is for shaping load on
 specific endpoints from the application side.
 
-Call `dr_rate_limit()` *after* registering routes (so prefix
-matches resolve correctly) and *before* [dr_serve()].
+Rules are matched at [dr_serve()] time. Each worker has its own
+buckets, including rules with global scope.
 }
 \examples{
 \dontrun{

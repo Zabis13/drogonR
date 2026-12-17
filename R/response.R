@@ -228,6 +228,8 @@ dr_file <- function(path, content_type = NULL, status = 200L,
 }
 
 .dr_normalize_response <- function(res) {
+  # The dispatcher reads the generator directly from a stream descriptor.
+  if (inherits(res, "drogon_stream")) return(res)
   if (is.character(res) && length(res) == 1L) {
     return(.dr_response(200L, res, list("Content-Type" = "text/plain")))
   }

@@ -9,10 +9,8 @@ pr_run(pr, host = "0.0.0.0", port = 8080L, ...)
 \arguments{
 \item{pr}{A `Plumber` router created by [plumber::pr()].}
 
-\item{host}{Host to bind. Only `"0.0.0.0"`, `"127.0.0.1"`,
-`"localhost"`, and `"::"` are accepted; anything else triggers a
-warning and binds to `0.0.0.0` (drogonR always binds to the
-wildcard).}
+\item{host}{Numeric IPv4 or IPv6 bind address passed to [dr_serve()].
+Use `localhost` for `127.0.0.1`. Defaults to all IPv4 interfaces.}
 
 \item{port}{TCP port, integer in `1..65535`.}
 
@@ -24,9 +22,8 @@ so that an existing `plumber::pr_run(pr, docs = FALSE)` call site
 keeps working after swapping in the shim.}
 }
 \value{
-`NULL`, invisibly. Blocks the calling thread until the
-  drogonR server is stopped from another R session via
-  [dr_stop()] (this matches `plumber::pr_run()` semantics).
+`NULL`, invisibly. Blocks while the server is running.
+  After interrupting the loop, call [dr_stop()] in the same session.
 }
 \description{
 Translate a [plumber::pr()] router into [dr_app()] routes and start
@@ -57,8 +54,8 @@ reproduce.
 Filters (`@filter`), hooks (`pr_hook()`), mounts (`pr_mount()`),
 custom parsers/serialisers, OpenAPI assets, websockets, async
 handlers, and the `res` (response) parameter of plumber handlers.
-Each of these triggers an explicit error or per-route warning at
-`pr_run()` time so failure is loud, not silent. If you need any of
-these, use the native [dr_app()] API.
+User filters, detected hooks and mounts raise errors at startup.
+A handler declaring `res` gets a warning and receives `NULL`. Other
+unsupported features may be ignored or fail during a request.
 }
 

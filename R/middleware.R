@@ -5,7 +5,8 @@
 #' middleware receives `(req, nxt)`: call `nxt()` to pass control to the
 #' next link (its return value is the downstream response, which you may
 #' return as-is or modify), or return a response of your own to short-
-#' circuit the chain. Throwing an error has the same effect as the route
+#' circuit the chain. A streaming response passes through as a
+#' `drogon_stream` object. Throwing an error has the same effect as the route
 #' handler throwing — the chain stops and a 500 is returned.
 #'
 #' @param app A `drogon_app` created by [dr_app()].
@@ -37,10 +38,8 @@ dr_use <- function(app, middleware) {
 # Each middleware is called as mw(req, nxt). The terminal handler is
 # called as handler(req). The handler's return value — and any short-
 # circuit return from a middleware — is normalised to the canonical
-# list(status, body, headers) shape before being handed back up the
-# chain, so middleware can always treat `nxt()`'s result as a list
-# (e.g. `res$headers[["X-Tag"]] <- "y"`) without having to handle
-# bare-string returns.
+# list(status, body, headers) shape for ordinary responses. Streams
+# retain their generator and state through every middleware layer.
 .dr_run_chain <- function(middleware, handler, req) {
   i <- 0L
   n <- length(middleware)

@@ -22,4 +22,4 @@ suppressPackageStartupMessages({
 })
 
 pr <- plumber::pr(plumber_path)
-drogonR::pr_run(pr, host = "0.0.0.0", port = port)
+drogonR::pr_run(pr, host = "localhost", port = port)

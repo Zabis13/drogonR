@@ -2,7 +2,7 @@
 % Please edit documentation in R/server.R
 \name{dr_status}
 \alias{dr_status}
-\title{Status of forked worker processes}
+\title{Status of worker processes}
 \usage{
 dr_status()
 }
@@ -11,7 +11,7 @@ A data frame with columns `pid` (integer) and `alive`
   (logical), one row per tracked worker child.
 }
 \description{
-Reports which workers forked by [dr_serve()] are still alive.
+Reports which workers started by [dr_serve()] are still alive.
 Polls only when called — there is no background supervisor in v0.1,
 so dead workers are noticed only here or at [dr_stop()] time. Returns
 an empty data frame in single-process mode.

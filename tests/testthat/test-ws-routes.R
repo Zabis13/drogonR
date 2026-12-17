@@ -267,7 +267,7 @@ test_that("client-initiated disconnect fires on_close server-side", {
                         client_time, h$close_code)
       trace <- "No TCP trace recorded"
       if (file.exists(trace_path)) {
-        events <- readLines(trace_path, warn = FALSE)
+        events <- read_event_log(trace_path)$lines
         trace <- paste(utils::tail(events, 12L), collapse = " | ")
       }
       detail <- paste(detail, trace, sep = "\n")
@@ -373,14 +373,18 @@ test_that("WebSocket controls, fragments and close handshake stay separate", {
     }
   })
   with_ws_server(setup, function(port) {
-    history <- function() if (file.exists(events)) readLines(events, warn = FALSE) else character()
     expected <- character()
     normal <- ws_status_bytes(1000L)
     check <- function(body, code = 1000L, clean = TRUE, messages = 0L) {
       ws_wire_client(port, body)
       expected <<- c(expected, rep("data", messages), paste("closed", code, clean))
-      expect_true(ws_pump_until(function() length(history()) >= length(expected), 3))
-      expect_identical(history(), expected)
+      snapshot <- NULL
+      ready <- ws_pump_until(function() {
+        snapshot <<- read_event_log(events)
+        length(snapshot$lines) >= length(expected)
+      }, 3)
+      expect_true(ready, info = snapshot$text)
+      expect_identical(snapshot$lines, expected, info = snapshot$text)
     }
 
     for (op in c(1L, 2L)) {
@@ -424,6 +428,7 @@ test_that("WebSocket controls, fragments and close handshake stay separate", {
     }
     # Transport EOF without a Close is abnormal.
     check(function(con) invisible(NULL), code = NA_integer_, clean = FALSE)
-    expect_identical(history(), expected)
+    final <- read_event_log(events)
+    expect_identical(final$lines, expected, info = final$text)
   })
 })

@@ -1,7 +1,7 @@
 Package: drogonR
 Type: Package
 Title: High-Performance HTTP Server for R via 'Drogon'
-Version: 0.1.9
+Version: 0.2.0
 Authors@R: c(
     person("Yuri", "Baramykov",
         email = "lbsbmsu@mail.ru",
@@ -46,7 +46,7 @@ Suggests:
 VignetteBuilder: knitr
 License: MIT + file LICENSE
 Encoding: UTF-8
-SystemRequirements: C++17, GNU make, OpenSSL (optional, for HTTPS)
+SystemRequirements: C++17, GNU make, OpenSSL (optional, for secure WebSocket clients)
 NeedsCompilation: yes
 RoxygenNote: 7.3.3
 Config/testthat/edition: 3

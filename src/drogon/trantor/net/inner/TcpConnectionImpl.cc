@@ -256,7 +256,10 @@ void TcpConnectionImpl::writeCallback()
             tlsProviderPtr_->getBufferedData().readableBytes() == 0)
         {
             ioChannelPtr_->disableWriting();
-            if (closeOnEmpty_)
+            // drogonR patch: TLS close_notify can itself need a drain.
+            if (closeAfterFlush_ && status_ == ConnStatus::Disconnecting)
+                finishShutdown();
+            else if (closeOnEmpty_)
             {
                 shutdown();
             }
@@ -296,7 +299,9 @@ void TcpConnectionImpl::handleClose()
     }
     loop_->assertInLoopThread();
     status_ = ConnStatus::Disconnected;
-    ioChannelPtr_->disableAll();
+    // drogonR patch: draining the last WS write may have removed all events.
+    if (!ioChannelPtr_->isNoneEvent())
+        ioChannelPtr_->disableAll();
     //  ioChannelPtr_->remove();
     auto guardThis = shared_from_this();
     if (connectionCallback_)
@@ -337,7 +342,8 @@ void TcpConnectionImpl::handleError()
 }
 void TcpConnectionImpl::setTcpNoDelay(bool on)
 {
-    socketPtr_->setTcpNoDelay(on);
+    if (socketPtr_)
+        socketPtr_->setTcpNoDelay(on);
 }
 void TcpConnectionImpl::connectDestroyed()
 {
@@ -350,6 +356,29 @@ void TcpConnectionImpl::connectDestroyed()
         connectionCallback_(shared_from_this());
     }
     ioChannelPtr_->remove();
+    // drogonR patch: R can retain the WS session beyond channel removal.
+    if (closeAfterFlush_)
+        socketPtr_.reset();
+}
+
+// drogonR patch: a peer FIN must not discard a queued Close response.
+void TcpConnectionImpl::closeAfterFlush()
+{
+    loop_->assertInLoopThread();
+    if (status_ != ConnStatus::Connected)
+        return;
+    closeAfterFlush_ = true;
+    shutdown();
+    if (status_ != ConnStatus::Disconnected)
+        ioChannelPtr_->disableReading();
+}
+
+void TcpConnectionImpl::finishShutdown()
+{
+    const bool shut = socketPtr_->closeWrite();
+    writeShutdownSucceeded_ = shut && !writeFailed_;
+    if (closeAfterFlush_)
+        handleClose();
 }
 void TcpConnectionImpl::shutdown()
 {
@@ -380,10 +409,10 @@ void TcpConnectionImpl::shutdown()
             thisPtr->status_ = ConnStatus::Disconnecting;
             if (!thisPtr->ioChannelPtr_->isWriting())
             {
-                thisPtr->socketPtr_->closeWrite();
+                thisPtr->finishShutdown();
             }
             else
-                traceWsClose("shutdown skipped: writing", thisPtr->socketPtr_->fd());
+                traceWsClose("shutdown deferred: writing", thisPtr->socketPtr_->fd());
         }
     });
 }
@@ -452,6 +481,7 @@ void TcpConnectionImpl::sendInLoop(const char *buffer, size_t length)
             sendLen = writeInLoop(buffer, direct);
             if (sendLen < 0)
             {
+                writeFailed_ = true;  // drogonR patch: no clean WS close
                 LOG_TRACE << "write error";
                 return;
             }
@@ -875,7 +905,10 @@ ssize_t TcpConnectionImpl::writeRaw(const char *buffer, size_t length)
     if (nWritten > 0)
         bytesSent_ += nWritten;
     else if (!isEAGAIN())
+    {
+        writeFailed_ = true;  // drogonR patch: includes TLS writes
         return nWritten;
+    }
     if (nWritten < 0)
     {
         nWritten = 0;

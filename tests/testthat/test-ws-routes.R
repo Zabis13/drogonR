@@ -146,6 +146,10 @@ test_that("one universal controller dispatches by path", {
     b$ws$send("abc")
     expect_true(ws_wait_messages(b, 1L))
     expect_equal(b$messages[[1]], "cba")
+
+    a$ws$close()
+    b$ws$close()
+    expect_true(ws_pump_until(function() a$closed && b$closed))
   })
 })
 
@@ -167,6 +171,9 @@ test_that("registering with only on_message does not crash the dispatcher", {
     h$ws$send("ok")
     expect_true(ws_wait_messages(h, 1L))
     expect_equal(h$messages[[1]], "ok")
+
+    h$ws$close()
+    expect_true(ws_pump_until(function() h$closed))
   })
 })
 
@@ -189,10 +196,11 @@ test_that("binary frames set binary=TRUE and can be sent back as binary", {
   with_ws_server(setup, function(port) {
     # Open directly (not via ws_open) so the only onMessage handler is the
     # binary-aware one below — ws_open's collector assumes text frames.
-    opened <- FALSE; got_binary <- NULL
+    opened <- FALSE; closed <- FALSE; got_binary <- NULL
     ws <- websocket::WebSocket$new(sprintf("ws://127.0.0.1:%d/ws", port),
                                    autoConnect = FALSE)
     ws$onOpen(function(event) opened <<- TRUE)
+    ws$onClose(function(event) closed <<- TRUE)
     ws$onMessage(function(event) got_binary <<- is.raw(event$data))
     ws$connect()
     expect_true(ws_pump_until(function() opened))
@@ -202,6 +210,7 @@ test_that("binary frames set binary=TRUE and can be sent back as binary", {
     # server saw a binary frame, and its reply arrived as binary (raw).
     expect_true(got_binary)
     ws$close()
+    expect_true(ws_pump_until(function() closed))
   })
 })
 
@@ -336,6 +345,10 @@ test_that("concurrent connections keep independent per-connection state", {
     b$ws$send("x"); expect_true(ws_wait_messages(b, 1L))
     expect_equal(a$messages, c("1", "2"))
     expect_equal(b$messages, c("1"))
+
+    a$ws$close()
+    b$ws$close()
+    expect_true(ws_pump_until(function() a$closed && b$closed))
   })
 })
 

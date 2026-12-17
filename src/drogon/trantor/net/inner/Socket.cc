@@ -105,7 +105,7 @@ int Socket::accept(InetAddress *peeraddr)
     }
     return connfd;
 }
-void Socket::closeWrite()
+bool Socket::closeWrite()
 {
 #ifndef _WIN32
     if (::shutdown(sockFd_, SHUT_WR) < 0)
@@ -115,9 +115,10 @@ void Socket::closeWrite()
     {
         traceWsClose("SHUT_WR failed", sockFd_, errno);
         LOG_SYSERR << "sockets::shutdownWrite";
+        return false;
     }
-    else
-        traceWsClose("SHUT_WR ok", sockFd_);
+    traceWsClose("SHUT_WR ok", sockFd_);
+    return true;
 }
 int Socket::read(char *buffer, uint64_t len)
 {

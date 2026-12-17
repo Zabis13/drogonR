@@ -142,6 +142,7 @@ class TcpConnectionImpl : public TcpConnection,
     }
     void setTcpNoDelay(bool on) override;
     void shutdown() override;
+    void closeAfterFlush() override;
     void forceClose() override;
     EventLoop *getLoop() override
     {
@@ -277,6 +278,10 @@ class TcpConnectionImpl : public TcpConnection,
     std::function<void(const TcpConnectionPtr &)> upgradeCallback_;
 
     bool closeOnEmpty_{false};
+    // drogonR patch: finish a WS close without waiting for peer EOF.
+    bool closeAfterFlush_{false};
+    bool writeFailed_{false};
+    void finishShutdown();
 
     static void onSslError(TcpConnection *self, SSLError err);
     static void onHandshakeFinished(TcpConnection *self);

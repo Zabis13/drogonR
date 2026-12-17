@@ -332,9 +332,15 @@ void WebSocketConnectionImpl::closeInLoop(std::string payload,
                 }
             });
     }
-    // A local initiator waits for the peer's Close. Trantor flushes pending
-    // writes before SHUT_WR and keeps reading until EOF or the timer fires.
-    if (received || failed_)
+    // drogonR patch: keep reading after a local Close until the peer
+    // replies. Once both frames are exchanged the server drains its writes
+    // and closes locally. The timer still bounds a stalled write.
+    if (isServer_ && closeState_ == CloseState::Exchanged)
+    {
+        trantor::traceWsClose("WS closing after flush");
+        tcpConnectionPtr_->closeAfterFlush();
+    }
+    else if (received || failed_)
     {
         trantor::traceWsClose("WS requesting TCP shutdown");
         tcpConnectionPtr_->shutdown();
@@ -344,7 +350,8 @@ void WebSocketConnectionImpl::closeInLoop(std::string payload,
 void WebSocketConnectionImpl::onClose()
 {
     if (closeState_ == CloseState::Closed) return;
-    cleanClose_ = closeState_ == CloseState::Exchanged && !failed_;
+    cleanClose_ = closeState_ == CloseState::Exchanged && !failed_ &&
+                  (!isServer_ || tcpConnectionPtr_->writeShutdownSucceeded());
     closeState_ = CloseState::Closed;
     disablePingInLoop();
     if (closeTimer_ != trantor::InvalidTimerId)

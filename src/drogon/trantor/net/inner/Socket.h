@@ -96,7 +96,7 @@ class Socket : NonCopyable
     /// abort if address in use
     void listen();
     int accept(InetAddress *peeraddr);
-    void closeWrite();
+    bool closeWrite();  // drogonR patch: report shutdown failure
     int read(char *buffer, uint64_t len);
     int fd()
     {

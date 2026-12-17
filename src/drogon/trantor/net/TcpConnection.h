@@ -179,6 +179,11 @@ class TRANTOR_EXPORT TcpConnection
      */
     virtual void shutdown() = 0;
 
+    // drogonR patch: server WebSockets finish locally after the last write.
+    // Both methods run on the connection's I/O loop.
+    virtual void closeAfterFlush() = 0;
+    bool writeShutdownSucceeded() const { return writeShutdownSucceeded_; }
+
     /**
      * @brief Close the connection forcefully.
      *
@@ -399,6 +404,7 @@ class TRANTOR_EXPORT TcpConnection
         const std::shared_ptr<TimingWheel> &timingWheel) = 0;
 
   protected:
+    bool writeShutdownSucceeded_{false};
     // callbacks
     RecvMessageCallback recvMsgCallback_;
     ConnectionCallback connectionCallback_;

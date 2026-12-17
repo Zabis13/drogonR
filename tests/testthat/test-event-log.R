@@ -1,3 +1,17 @@
+test_that("serialized event writers keep console output separate", {
+  path <- tempfile()
+  on.exit(unlink(path), add = TRUE)
+  record <- unserialize(serialize(event_log_writer(path), NULL))
+  console <- capture.output({
+    for (i in seq_len(256L)) record(sprintf("TICK %d", i))
+    cat("DEBUG [~TcpConnectionImpl]\n")
+    record("CANCEL 256")
+  })
+  expect_identical(console, "DEBUG [~TcpConnectionImpl]")
+  expect_identical(read_event_log(path)$lines,
+                   c(sprintf("TICK %d", seq_len(256L)), "CANCEL 256"))
+})
+
 test_that("only newline-terminated events enter the snapshot", {
   path <- tempfile()
   on.exit(unlink(path), add = TRUE)

@@ -74,6 +74,7 @@ native_events <- function(prefix, trial, port) {
 
 make_setup <- function(marker, trial, port) {
   force(marker); force(trial); force(port)
+  record <- event_log_writer(marker)
   function(app) {
     note <- function(conn, event) {
       cat(sprintf("%.6f server trial=%d port=%d id=%.0f %s\n",
@@ -92,7 +93,7 @@ make_setup <- function(marker, trial, port) {
         },
         on_close = function(conn, code, clean) {
           note(conn, sprintf("on_close entered code=%s clean=%s", code, clean))
-          cat("closed\n", file = marker, append = TRUE)
+          record("closed")
           note(conn, "marker written")
         })
   }

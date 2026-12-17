@@ -1,3 +1,15 @@
+# Capture the path before serializing the callback for the child Rscript.
+# cat(file = ...) can redirect concurrent Rprintf output into the event
+# log. Write each record directly to a binary connection instead.
+event_log_writer <- function(path) {
+  force(path)
+  function(record) {
+    con <- file(path, open = "ab")
+    on.exit(close(con))
+    writeBin(charToRaw(paste0(record, "\n")), con)
+  }
+}
+
 # A child may still be appending the last record. Read a fixed byte
 # prefix once and keep the original text for failure diagnostics.
 read_event_log <- function(path) {

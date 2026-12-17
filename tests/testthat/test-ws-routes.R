@@ -357,18 +357,18 @@ test_that("WebSocket controls, fragments and close handshake stay separate", {
   events <- tempfile("ws-wire-")
   on.exit(unlink(events), add = TRUE)
   setup <- local({
-    path <- events
+    record <- event_log_writer(events)
     function(app) {
       app |>
         dr_get("/__ping__", function(req) "pong") |>
         dr_ws("/ws",
           on_message = function(conn, msg, binary) {
-            cat("data\n", file = path, append = TRUE)
+            record("data")
             if (identical(msg, "stop")) dr_ws_close(conn)
             else dr_ws_send(conn, msg, binary)
           },
           on_close = function(conn, code, clean) {
-            cat(sprintf("closed %s %s\n", code, clean), file = path, append = TRUE)
+            record(sprintf("closed %s %s", code, clean))
           })
     }
   })

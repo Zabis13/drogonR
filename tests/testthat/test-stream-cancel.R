@@ -55,9 +55,8 @@ test_that("stream generator sees cancelled = TRUE after client disconnect", {
 
   port <- free_port()
 
-  # `setup` closes over log_path; saveRDS preserves it for the child.
   setup <- local({
-    log <- log_path
+    record <- event_log_writer(log_path)
     function(app) {
       app |>
         dr_get("/__ping__", function(req) "pong") |>
@@ -66,11 +65,11 @@ test_that("stream generator sees cancelled = TRUE after client disconnect", {
             state = list(i = 0L),
             next_chunk = function(state, cancelled) {
               if (cancelled) {
-                cat(sprintf("CANCEL %d\n", state$i), file = log, append = TRUE)
+                record(sprintf("CANCEL %d", state$i))
                 return(list(chunk = "", state = state, done = TRUE))
               }
               state$i <- state$i + 1L
-              cat(sprintf("TICK %d\n", state$i), file = log, append = TRUE)
+              record(sprintf("TICK %d", state$i))
               list(chunk = sprintf("data: %d\n\n", state$i),
                    state = state, done = FALSE)
             })
@@ -175,6 +174,12 @@ test_that("stream generator sees cancelled = TRUE after client disconnect", {
   }
   expect_true(cancel_seen, info = detail("No complete CANCEL within 5 seconds"))
   expect_equal(cancels, 1L, info = detail("CANCEL must fire exactly once"))
-  expect_true(frozen, info = detail(if (valid) "Generator kept ticking after CANCEL"
-                                    else "Invalid or missing event record"))
+  reason <- if (any(!tick & !cancel)) {
+    paste("Unexpected event log line", which(!tick & !cancel)[1L])
+  } else if (!valid) {
+    "Invalid or missing CANCEL record"
+  } else {
+    "Generator kept ticking after CANCEL"
+  }
+  expect_true(frozen, info = detail(reason))
 })

@@ -6,6 +6,9 @@
   `accepted_at`, `request_start` and `enqueued_at`.
 * `dr_ws()` close handlers can now accept `code` and `clean` to inspect
   the WebSocket close status and whether the connection closed cleanly.
+* `dr_serve()` now requires Linux for `workers > 1`. On macOS, `SO_REUSEPORT`
+  does not balance TCP connections across workers, so requesting multiple
+  workers now raises an error. The default `workers = 1` is unchanged.
 * Multi-process workers support WebSocket routes, native C++ streaming,
   per-worker request limits and per-connection bandwidth shaping.
 

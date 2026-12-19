@@ -27,9 +27,8 @@ dr_serve(
 Defaults to 1.}
 
 \item{workers}{Number of OS-level worker processes. `1L` (default)
-serves in-process. `> 1` spawns workers as fresh `Rscript` processes
-and the calling process becomes a thin supervisor. Not supported
-on Windows.}
+serves in-process on all platforms. Values above 1 require Linux
+and raise an error on all other platforms, including macOS and Windows.}
 
 \item{on_worker_start}{Optional `function()` run once per worker
 before its Drogon listener starts. Use it to load models or open
@@ -82,12 +81,11 @@ incoming requests are dispatched to R handlers on the main R thread
 via [later::later_fd()].
 }
 \details{
-When `workers > 1`, drogonR spawns `workers` fresh R processes via
-`Rscript` (not `fork()`); each worker runs its own Drogon listener on
-the same port (Linux/macOS use `SO_REUSEPORT` for kernel-side load
-balancing). The calling process is a thin **supervisor** — it does
-not serve requests itself, only tracks worker pids and reaps them at
-[dr_stop()]. `on_worker_start` runs in each worker immediately
+On Linux, `workers > 1` starts fresh R processes via `Rscript`.
+Each worker listens on the same port. The Linux kernel distributes
+incoming connections across workers via `SO_REUSEPORT`. The calling
+process supervises the workers, tracks their PIDs and reaps them
+when you call [dr_stop()]. `on_worker_start` runs in each worker immediately
 before its Drogon listener starts, so per-worker state (models,
 caches) is loaded before the first request lands. Going through
 `Rscript`+`exec` (rather than `parallel::mcparallel()`) costs ~200ms
@@ -113,7 +111,7 @@ app <- dr_app() |>
   dr_get("/hello", function(req) "hi")
 dr_serve(app, port = 8080L)
 
-# Multi-process, each worker loads its own model copy
+# Linux only. Each worker loads its own model copy.
 dr_serve(app, port = 8080L, workers = 4L,
          on_worker_start = function() {
            model <<- readRDS("model.rds")

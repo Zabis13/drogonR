@@ -16,6 +16,13 @@ test_that("workers must be a single positive integer", {
   expect_error(dr_serve(app, workers = -1L),    ">= 1")
 })
 
+test_that("workers > 1 is rejected outside Linux", {
+  skip_if(identical(Sys.info()[["sysname"]], "Linux"))
+  skip_if_running()
+  app <- dr_app() |> dr_get("/", function(req) "ok")
+  expect_error(dr_serve(app, workers = 2L), "workers > 1 requires Linux")
+})
+
 test_that("on_worker_start must be NULL or a function", {
   skip_if_running()
   app <- dr_app() |> dr_get("/", function(req) "ok")

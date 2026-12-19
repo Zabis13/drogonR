@@ -28,7 +28,7 @@ installation of Drogon is required.
   main R thread via a thread-safe queue.
 * Native HTTP handlers run in a separate pool controlled by `cpp_workers`.
   Native WebSocket handlers run directly on the I/O thread.
-* On Linux and macOS, multiple Rscript processes can listen on the same
+* On Linux, multiple Rscript processes can listen on the same
   port via `SO_REUSEPORT`. Each has its own R state and request queue.
 
 ## Benchmarks
@@ -139,10 +139,13 @@ since the Unix epoch. See `vignette("mode-native", package = "drogonR")`.
 
 ### Multi-process workers
 
-On Linux and macOS, `workers > 1` starts fresh Rscript processes through
+The default `workers = 1` works on all platforms. On macOS, Windows and
+other non-Linux systems, `dr_serve()` raises an error for `workers > 1`.
+
+On Linux, `workers > 1` starts fresh Rscript processes through
 `processx`. The parent supervises them. Load models and other per-worker
 state in `on_worker_start`. Each process has its own rate limits,
-WebSocket rooms and C++ worker pool. Windows supports `workers = 1`.
+WebSocket rooms and C++ worker pool.
 
 ```r
 dr_serve(app, port = 8080L, workers = 8L,

@@ -224,7 +224,9 @@ interfaces. Use `localhost`, `127.0.0.1` or `::1` for local access.
 A few rules:
 
 * An in-process Drogon event loop can start only once per R session.
-* On Linux and macOS, `workers > 1` launches fresh Rscript processes
+* Use `workers = 1` (the default) on macOS, Windows and other non-Linux
+  systems. Higher values raise an error on these platforms.
+* On Linux, `workers > 1` launches fresh Rscript processes
   with `processx`. Each binds its own listener using `SO_REUSEPORT` and
   drives its own event loop. Initialize per-process dependencies in
   `on_worker_start`. Objects in the parent's global environment are

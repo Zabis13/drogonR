@@ -158,7 +158,7 @@ start_test_server <- function(launch, cleanup = NULL, timeout = 10,
     })
     header <- sprintf("Startup attempt %d (port=%d)", attempt, port)
     if (attempt == 2L) {
-      emit(c(reports, paste("Retrying once on port", port)))
+      emit(paste("Retrying once on port", port))
       unlink(path)
     }
     mark(paste(header, "launch requested"))
@@ -173,6 +173,7 @@ start_test_server <- function(launch, cleanup = NULL, timeout = 10,
     failure <- wait(children, port, timeout)
     if (is.null(failure)) {
       mark("All expected PIDs ready")
+      if (attempt == 2L) emit(reports)
       if (debug) emit(startup_timeline(path, origin))
       if (attempt == 2L) {
         emit(sprintf("Startup retry succeeded on port %d (PID=%s)", port,
@@ -264,8 +265,22 @@ startup_logger <- function(path, now = startup_clock) {
 startup_timeline <- function(path, origin) {
   lines <- readLines(path, warn = FALSE)
   at <- as.numeric(sub(" .*", "", lines))
-  events <- sprintf("[+%.3fs] %s", at - origin, sub("^[^ ]+ ", "", lines))
-  events[order(at)]
+  idx <- order(at)
+  elapsed <- at[idx] - origin
+  events <- sub("^[^ ]+ ", "", lines[idx])
+  # Keep the raw trace complete. In CI show each distinct HTTP outcome
+  # once, with its frequency and the time of the last occurrence.
+  http <- which(grepl("^PID=[0-9]+ HTTP #[0-9]+ ", events))
+  key <- sub(" HTTP #[0-9]+ ", " HTTP ", events[http])
+  keep <- rep(TRUE, length(events))
+  for (group in split(http, key)) {
+    n <- length(group)
+    if (n < 2L) next
+    i <- group[1L]
+    events[i] <- sprintf("%s (x%d, last +%.3fs)", events[i], n, elapsed[group[n]])
+    keep[group[-1L]] <- FALSE
+  }
+  sprintf("[+%.3fs] %s", elapsed[keep], events[keep])
 }
 
 child_startup <- function() {

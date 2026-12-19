@@ -5,6 +5,9 @@
 # locally (which can only run once per process); only worker children
 # do, and each child is a fresh R session.
 
+skip_if_not(identical(Sys.info()[["sysname"]], "Linux"),
+            "Multi-process workers require Linux")
+
 # RDS preserves the shared app environment. Mount the PID file in each
 # worker's own tempdir before that process registers its routes.
 worker_setup <- function(app, hook, path, helper) {
@@ -89,7 +92,6 @@ count_listeners <- function(port) {
 }
 
 test_that("workers > 1 binds N listeners on the same port (SO_REUSEPORT)", {
-  skip_on_os("windows")
   skip_if(!file.exists("/proc/net/tcp"), "needs /proc/net/tcp (Linux)")
   skip_if_not_installed("httr2")
   skip_if_not_installed("parallel")
@@ -103,7 +105,6 @@ test_that("workers > 1 binds N listeners on the same port (SO_REUSEPORT)", {
 })
 
 test_that("on_worker_start runs once per worker before serving", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
   skip_if_not_installed("parallel")
 
@@ -126,7 +127,6 @@ test_that("on_worker_start runs once per worker before serving", {
 })
 
 test_that("on_worker_start failure: child exits, supervisor sees dead pids", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
   skip_if_not_installed("parallel")
 
@@ -145,7 +145,6 @@ test_that("on_worker_start failure: child exits, supervisor sees dead pids", {
 })
 
 test_that("dr_status reports live workers", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
   skip_if_not_installed("parallel")
 
@@ -162,7 +161,6 @@ test_that("dr_status reports live workers", {
 })
 
 test_that("dr_stop reaps workers and clears state", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
   skip_if_not_installed("parallel")
 
@@ -189,7 +187,6 @@ test_that("dr_stop reaps workers and clears state", {
 })
 
 test_that("workers install WebSocket routes and per-worker rate limits", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
   app <- dr_app() |>
     dr_get("/limited", function(req) "ok") |>
@@ -212,7 +209,6 @@ test_that("workers install WebSocket routes and per-worker rate limits", {
 })
 
 test_that("workers restore native streaming and WebSocket handlers", {
-  skip_on_os("windows")
   skip_if_not_installed("httr2")
   ensure_cpp_backend()
   app <- dr_app() |>
@@ -230,12 +226,4 @@ test_that("workers restore native streaming and WebSocket handlers", {
     writeBin(ws_packet(8, ws_status_bytes(1000)), con)
     ws_read_packet(con, 8, ws_status_bytes(1000))
   })
-})
-
-test_that("workers > 1 errors on Windows", {
-  skip_if(.Platform$OS.type != "windows",
-          "only meaningful on Windows")
-  app <- dr_app() |> dr_get("/", function(req) "ok")
-  expect_error(dr_serve(app, workers = 2L),
-               "not supported on Windows")
 })
